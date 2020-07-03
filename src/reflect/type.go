@@ -2174,6 +2174,16 @@ func StructOf(fields []StructField) Type {
 		hasGCProg = false // records whether a struct-field type has a GCProg
 	)
 
+	// delayedMethod holds data for creating a method once the size of the
+	// created struct type is known.
+	type delayedMethod struct {
+		methodType   *rtype
+		imethodIndex int
+		fieldIndex   int
+		methodIndex  int
+	}
+	var delayedMethods []delayedMethod
+
 	lastzero := uintptr(0)
 	repr = append(repr, "struct {"...)
 	pkgpath := ""
@@ -2223,55 +2233,15 @@ func StructOf(fields []StructField) Type {
 						panic("reflect: embedded interface with unexported method(s) not implemented")
 					}
 
-					var (
-						mtyp    = ift.typeOff(m.Typ)
-						ifield  = i
-						imethod = im
-						ifn     Value
-						tfn     Value
-					)
-
-					if ft.Kind_&kindDirectIface != 0 {
-						tfn = MakeFunc(toRType(mtyp), func(in []Value) []Value {
-							var args []Value
-							var recv = in[0]
-							if len(in) > 1 {
-								args = in[1:]
-							}
-							return recv.Field(ifield).Method(imethod).Call(args)
-						})
-						ifn = MakeFunc(toRType(mtyp), func(in []Value) []Value {
-							var args []Value
-							var recv = in[0]
-							if len(in) > 1 {
-								args = in[1:]
-							}
-							return recv.Field(ifield).Method(imethod).Call(args)
-						})
-					} else {
-						tfn = MakeFunc(toRType(mtyp), func(in []Value) []Value {
-							var args []Value
-							var recv = in[0]
-							if len(in) > 1 {
-								args = in[1:]
-							}
-							return recv.Field(ifield).Method(imethod).Call(args)
-						})
-						ifn = MakeFunc(toRType(mtyp), func(in []Value) []Value {
-							var args []Value
-							var recv = Indirect(in[0])
-							if len(in) > 1 {
-								args = in[1:]
-							}
-							return recv.Field(ifield).Method(imethod).Call(args)
-						})
-					}
-
+					// add empty slot, delay fill
 					methods = append(methods, abi.Method{
 						Name: resolveReflectName(ift.nameOff(m.Name)),
-						Mtyp: resolveReflectType(mtyp),
-						Ifn:  resolveReflectText(unsafe.Pointer(&ifn)),
-						Tfn:  resolveReflectText(unsafe.Pointer(&tfn)),
+					})
+					delayedMethods = append(delayedMethods, delayedMethod{
+						methodType:   toRType(ift.typeOff(m.Typ)),
+						imethodIndex: im,
+						fieldIndex:   i,
+						methodIndex:  len(methods) - 1,
 					})
 				}
 			case Pointer:
@@ -2394,6 +2364,7 @@ func StructOf(fields []StructField) Type {
 
 	var typ *structType
 	var ut *uncommonType
+	var firstMethod *abi.Method
 
 	if len(methods) == 0 {
 		t := new(structTypeUncommon)
@@ -2413,6 +2384,7 @@ func StructOf(fields []StructField) Type {
 
 		typ = (*structType)(tt.Elem().Field(0).Addr().UnsafePointer())
 		ut = (*uncommonType)(tt.Elem().Field(1).Addr().UnsafePointer())
+		firstMethod = (*abi.Method)(tt.Elem().Field(2).Addr().UnsafePointer())
 
 		copy(tt.Elem().Field(2).Slice(0, len(methods)).Interface().([]abi.Method), methods)
 	}
@@ -2565,6 +2537,53 @@ func StructOf(fields []StructField) Type {
 		typ.Kind_ |= kindDirectIface
 	default:
 		typ.Kind_ &^= kindDirectIface
+	}
+
+	// Fill in delayed methods
+	if firstMethod != nil {
+		for _, dm := range delayedMethods {
+			var (
+				m = &((*[1 << 30]abi.Method)(
+					unsafe.Pointer(firstMethod))[dm.methodIndex])
+				fieldIndex   = dm.fieldIndex
+				imethodIndex = dm.imethodIndex
+			)
+			m.Mtyp = resolveReflectType(&dm.methodType.t)
+			inTypes := make([]Type, dm.methodType.NumIn()+1)
+			inTypes[0] = toType(&typ.Type)
+			for i := 0; i < dm.methodType.NumIn(); i++ {
+				inTypes[i+1] = dm.methodType.In(i)
+			}
+			outTypes := make([]Type, dm.methodType.NumOut())
+			for i := 0; i < dm.methodType.NumOut(); i++ {
+				outTypes[i] = dm.methodType.Out(i)
+			}
+			tfnType := FuncOf(inTypes, outTypes, dm.methodType.IsVariadic())
+			tfn := MakeFunc(tfnType, func(in []Value) []Value {
+				return in[0].Field(fieldIndex).Method(imethodIndex).Call(in[1:])
+			})
+			m.Tfn = resolveReflectText(allocMethodSlot(tfn.ptr))
+			if typ.Kind_&kindDirectIface != 0 {
+				// FIXME: can this even happen?
+				m.Ifn = m.Tfn
+			} else {
+				inTypes[0] = TypeOf(tfn.ptr)
+				ifnType := FuncOf(inTypes, outTypes, dm.methodType.IsVariadic())
+				ifn := MakeFunc(ifnType, func(in []Value) []Value {
+					recv := in[0]
+					recv.typ_ = &typ.Type
+					if recv.flag&flagIndir != 0 {
+						recv.ptr = unsafe.Pointer(*(*uintptr)(recv.ptr))
+					} else {
+						recv.flag |= flagIndir
+					}
+					recv.flag &^= flagKindMask
+					recv.flag |= flag(typ.Kind())
+					return recv.Field(fieldIndex).Method(imethodIndex).Call(in[1:])
+				})
+				m.Ifn = resolveReflectText(allocMethodSlot(ifn.ptr))
+			}
+		}
 	}
 
 	return addToCache(toType(&typ.Type))
