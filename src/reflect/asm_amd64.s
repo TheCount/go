@@ -82,7 +82,7 @@ TEXT ·methodValueCall(SB),(NOSPLIT|WRAPPER),$312
 // at any of the initial call instructions. The entry point is used to determine
 // the closure which implements the method.
 // No preamble of any kind, we need to do things manually.
-TEXT ·dispatchToMethod(SB),(NOSPLIT|NOFRAME),$0-0
+TEXT ·dispatchToMethod<ABIInternal>(SB),(NOSPLIT|NOFRAME),$0-0
 	CALL ·dispatchLabel(SB)
 	CALL ·dispatchLabel(SB)
 	CALL ·dispatchLabel(SB)
@@ -913,10 +913,3 @@ TEXT ·dispatchLabel(SB),(NOSPLIT|NOFRAME),$0-0
 	// Currently, (DX) is always makeFuncStub, but this method of dispatch
 	// might have other clients in the future, so we leave the indirect jump in.
 	JMP (DX)
-
-// getDispatchToMethodAddr simply returns the address of the actual code of
-// dispatchToMethod. This needs to be in ASM since trying to get the address
-// from Go yields the address ABI conversion wrapper instead.
-TEXT ·getDispatchToMethodAddr<ABIInternal>(SB),(NOSPLIT|NOFRAME),$0-0
-	MOVQ $·dispatchToMethod(SB), AX
-	RET
