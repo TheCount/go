@@ -11,6 +11,16 @@ import (
 	"unsafe"
 )
 
+const (
+	// dispatchStep is the number of bytes we should call deeper into
+	// dispatchToMethod with each generated method.
+	dispatchStep = 5
+
+	// dispatchLimit is the upper limit for currentMethodKey. Once this limit
+	// is reached, we need to switch to a different page.
+	dispatchLimit = dispatchStep * 812
+)
+
 // getMethodImpl returns the pointer to the closure for the specified key.
 // It is called from the ASM dispatch code.
 func getMethodImpl(
