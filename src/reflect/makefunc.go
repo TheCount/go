@@ -8,7 +8,6 @@ package reflect
 
 import (
 	"internal/abi"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -248,13 +247,4 @@ func allocMethodSlot(closure unsafe.Pointer) unsafe.Pointer {
 	}
 	methodMap.Store(newKey, closure)
 	return unsafe.Pointer(newKey - dispatchStep)
-}
-
-// getMethodImpl returns the pointer to the closure for the specified key.
-func getMethodImpl(key uintptr) unsafe.Pointer {
-	if x, ok := methodMap.Load(key); !ok {
-		panic("reflect: method " + strconv.Itoa(int(key)) + " not found")
-	} else {
-		return x.(unsafe.Pointer)
-	}
 }

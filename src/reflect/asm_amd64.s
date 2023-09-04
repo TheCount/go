@@ -897,19 +897,19 @@ TEXT ·dispatchToMethod(SB),(NOSPLIT|NOFRAME),$0-0
 	CALL ·dispatchLabel(SB)
 // Use TEXT instead of label because assembler does not support call to label.
 TEXT ·dispatchLabel(SB),(NOSPLIT|NOFRAME),$0-0
-	// FIXME: This dispatch code still assumes ABI0.
-	//        Need to rewrite for ABIInternal.
-	//
 	// At this point, the stack layout is:
 	//
-	//     closure_key, ret_addr, recv, arg1, …, argN, ret1, …, retN
+	//     closure_key, ret_addr, possible stack args of caller
 	//
 	// We now look up the closure function pointer, load the context and dispatch
 	// to the implementation.
-	PUSHQ (SP)
-	CALL ·getMethodImpl(SB)
+	POPQ DX
+	SUBQ $0xc8, SP // spill space + return value, see go.dev/s/regabi
+	PUSHQ DX // arg
+	CALL ·getMethodImpl<ABIInternal>(SB)
 	POPQ DX
 	POPQ DX
+	ADDQ $0xc0, SP
 	// Currently, (DX) is always makeFuncStub, but this method of dispatch
 	// might have other clients in the future, so we leave the indirect jump in.
 	JMP (DX)
