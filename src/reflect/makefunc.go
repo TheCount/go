@@ -195,13 +195,8 @@ func dispatchToMethod()
 // assembly used in the implementation of dispatchToMethod.
 func dispatchLabel()
 
-// getDispatchToMethodAddr returns the address of the actual code of
-// dispatchToMethod. This must happen in ASM to obtain the correct
-// address independet of the used ABI.
-func getDispatchToMethodAddr() uintptr
-
 // dispatchToMethodAddr is the address of the actual code of dispatchToMethod.
-var dispatchToMethodAddr = getDispatchToMethodAddr()
+var dispatchToMethodAddr = abi.FuncPCABIInternal(dispatchToMethod)
 
 // currentMethodKey is the most recent method key used for creating a method
 // at runtime. Initially, it's the actual code address of dispatchToMethod.
@@ -242,8 +237,7 @@ func allocMethodSlot(closure unsafe.Pointer) unsafe.Pointer {
 	newKey := atomic.AddUintptr(&currentMethodKey, dispatchStep)
 	if newKey > dispatchToMethodAddr+dispatchLimit {
 		atomic.AddUintptr(&currentMethodKey, ^uintptr(dispatchStep)+1)
-		dummy := methodSlotsExhausted
-		return unsafe.Pointer(**(**uintptr)(unsafe.Pointer(&dummy)))
+		return unsafe.Pointer(abi.FuncPCABIInternal(methodSlotsExhausted))
 	}
 	methodMap.Store(newKey, closure)
 	return unsafe.Pointer(newKey - dispatchStep)
