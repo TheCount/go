@@ -2044,8 +2044,8 @@ type nopPad struct {
 // cursym: current function being assembled
 // returns number of bytes of padding needed
 func addpad(pc, a int64, ctxt *obj.Link, cursym *obj.LSym) int {
-	if !((a&(a-1) == 0) && 8 <= a && a <= 2048) {
-		ctxt.Diag("alignment value of an instruction must be a power of two and in the range [8, 2048], got %d\n", a)
+	if !((a&(a-1) == 0) && 8 <= a && a <= 4096) {
+		ctxt.Diag("alignment value of an instruction must be a power of two and in the range [8, 4096], got %d\n", a)
 		return 0
 	}
 

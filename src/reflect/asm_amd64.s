@@ -83,6 +83,8 @@ TEXT ·methodValueCall(SB),(NOSPLIT|WRAPPER),$312
 // the closure which implements the method.
 // No preamble of any kind, we need to do things manually.
 TEXT ·dispatchToMethod<ABIInternal>(SB),(NOSPLIT|NOFRAME),$0-0
+	// cram dispatchToMethod and dispatchLabel into a single memory page
+	PCALIGN $4096
 	CALL ·dispatchLabel(SB)
 	CALL ·dispatchLabel(SB)
 	CALL ·dispatchLabel(SB)
