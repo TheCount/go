@@ -908,7 +908,14 @@ TEXT ·dispatchLabel(SB),(NOSPLIT|NOFRAME),$0-0
 	POPQ DX
 	SUBQ $0xc8, SP // spill space + return value, see go.dev/s/regabi
 	PUSHQ DX // arg
-	CALL ·getMethodImpl<ABIInternal>(SB)
+	// FIXME: $0xbaddec0dedfacade is a marker used for a call to
+	// getMethodImpl.
+	// I can't seem to make the go assembler emit an absolute address move
+	// using getMethodImpl directly. So refreshMethodSlots will do a
+	// "manual relocation" by inserting the correct address
+	// when cloning this page.
+	MOVQ $0xbaddec0dedfacade, DX
+	CALL DX
 	POPQ DX
 	POPQ DX
 	ADDQ $0xc0, SP

@@ -6214,6 +6214,24 @@ func TestStructOfMethods(t *testing.T) {
 			rets[0].Int(), 5678+35,
 		)
 	}
+	// force method slots refresh
+	for i := 0; i < 3000; i++ {
+		sIfacePtr = New(StructOf([]StructField{
+			{
+				Name:      "EmbeddedInterfacePtr" + strconv.Itoa(i),
+				Type:      TypeOf(&ifacePtr).Elem(),
+				Anonymous: true,
+			},
+		})).Elem()
+		sIfacePtr.Field(0).Set(ValueOf(&EmbeddedStructSmall{i}))
+		rets = sIfacePtr.MethodByName("MPtr").Call([]Value{})
+		if rets[0].Int() != 5678+int64(i) {
+			t.Errorf(
+				"embedded small struct %d ptr interface ptr call: have %d, want %d",
+				i, rets[0].Int(), 5678+i,
+			)
+		}
+	}
 }
 
 func TestChanOf(t *testing.T) {

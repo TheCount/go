@@ -188,28 +188,26 @@ var methodMap sync.Map // map[uintptr]unsafe.Pointer
 
 // dispatchToMethod is a pseudo-prototype reserving a code region for method
 // calls. It is never called directly; rather calls go somewhere in the middle
-// of that region. See ·dispatchToMethod in asm_*.s for details.
+// of a copy of that region. See ·dispatchToMethod in asm_*.s for details.
 func dispatchToMethod()
 
-// dispatchLabel must never be called from go code. It's a call target in
+// dispatchLabel must never be used in go code. It's a call target in
 // assembly used in the implementation of dispatchToMethod.
 func dispatchLabel()
 
-// dispatchToMethodAddr is the address of the actual code of dispatchToMethod.
-var dispatchToMethodAddr = abi.FuncPCABIInternal(dispatchToMethod)
+// dispatchToMethodMx protects dispatchToMethodAddr and currentMethodKey.
+var dispatchToMethodMx sync.RWMutex
+
+// dispatchToMethodAddr is the address of the actual code of
+// the current copy of dispatchToMethod.
+var dispatchToMethodAddr uintptr
 
 // currentMethodKey is the most recent method key used for creating a method
 // at runtime. Initially, it's the actual code address of dispatchToMethod.
-var currentMethodKey = dispatchToMethodAddr
-
-// methodSlotsExhausted is a drop-in for when there are no more method slots.
-// It will cause the method to panic when called. This late-failure behaviour
-// makes it possible to successfully call StructOf even if no more slots for
-// wrapper methods are available. The resulting struct type can then be used
-// normally as long as none of its methods are called.
-func methodSlotsExhausted() {
-	panic("reflect: method slots were exhausted when creating this method")
-}
+//
+// currentMethodKey may be atomically increased with only the read-lock
+// of dispatchToMethodMx held.
+var currentMethodKey uintptr = dispatchLimit + 1 // force refresh at init
 
 // allocMethodSlot returns a direct code pointer which can be used as target
 // in a method call which calls the specified closure. The given closure should
@@ -221,14 +219,20 @@ func methodSlotsExhausted() {
 // as func(recv, arg1, …, argN) and returning (ret1, …, retN) with the correct
 // types.
 //
-// If there are no more method slots available, allocMethodSlot returns a
-// pointer to the actual code of methodsSlotsExhausted instead.
+// If there is an error, allocMethodSlot returns a
+// pointer to the actual code of a function which panics with an explanatory
+// error message.
 func allocMethodSlot(closure unsafe.Pointer) unsafe.Pointer {
+	dispatchToMethodMx.RLock()
 	newKey := atomic.AddUintptr(&currentMethodKey, dispatchStep)
 	if newKey > dispatchToMethodAddr+dispatchLimit {
-		atomic.AddUintptr(&currentMethodKey, ^uintptr(dispatchStep)+1)
-		return unsafe.Pointer(abi.FuncPCABIInternal(methodSlotsExhausted))
+		dispatchToMethodMx.RUnlock()
+		if f := refreshMethodSlots(); f != nil {
+			return unsafe.Pointer(abi.FuncPCABIInternal(f))
+		}
+		return allocMethodSlot(closure)
 	}
+	dispatchToMethodMx.RUnlock()
 	methodMap.Store(newKey, closure)
 	return unsafe.Pointer(newKey - dispatchStep)
 }
