@@ -22,6 +22,7 @@ import (
 	"internal/runtime/sys"
 	"iter"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"unicode"
@@ -2290,6 +2291,449 @@ func isPaddedField(t Type, i int) bool {
 		return field.Offset+field.Type.Size() != t.Field(i+1).Offset
 	}
 	return field.Offset+field.Type.Size() != t.Size()
+}
+
+// structOfMetCand is a candidate for a promoted method in StructOf.
+type structOfMetCand struct {
+	FieldType *abi.Type
+	MethodIdx int
+	PtrOnly   bool
+	Omit      bool // i. e., selector would be invalid
+}
+
+func (c *structOfMetCand) Name() abi.Name {
+	ftyp := c.FieldType
+	if c.PtrOnly {
+		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
+	}
+
+	m := ftyp.Uncommon().Methods()[c.MethodIdx]
+	return nameOffFor(ftyp, m.Name)
+}
+
+func (c *structOfMetCand) Depth() int {
+	// TODO
+	return 0
+}
+
+// StructOf returns the struct type containing fields.
+// The Offset and Index fields are ignored and computed as they would be
+// by the compiler.
+//
+// StructOf panics if passed unexported StructFields.
+// TODO: Promoted methods of embedded fields are only supported on
+// some arch/os combinations. Calling a promoted method on an unsupported
+// combination will panic.
+func StructOfNew(fields []StructField) Type {
+	var (
+		hash       = fnv1(0, []byte("struct {")...)
+		size       uintptr
+		typalign   uint8
+		comparable = true
+		methods    []abi.Method
+		pmethods   []abi.Method
+
+		fs   = make([]structField, len(fields))
+		ms   []structOfMetCand
+		repr = make([]byte, 0, 64)
+		fset = map[string]struct{}{} // fields' names
+	)
+
+	lastzero := uintptr(0)
+	repr = append(repr, "struct {"...)
+	pkgpath := ""
+	for i, field := range fields {
+		if field.Name == "" {
+			panic("reflect.StructOf: field " + strconv.Itoa(i) + " has no name")
+		}
+		if !isValidFieldName(field.Name) {
+			panic("reflect.StructOf: field " + strconv.Itoa(i) + " has invalid name")
+		}
+		if field.Type == nil {
+			panic("reflect.StructOf: field " + strconv.Itoa(i) + " has no type")
+		}
+		f, fpkgpath := runtimeStructField(field)
+		ft := f.Typ
+		if fpkgpath != "" {
+			if pkgpath == "" {
+				pkgpath = fpkgpath
+			} else if pkgpath != fpkgpath {
+				panic("reflect.StructOf: fields with different PkgPath " +
+					pkgpath + " and " + fpkgpath)
+			}
+		}
+
+		// Update string and hash
+		name := f.Name.Name()
+		hash = fnv1(hash, []byte(name)...)
+		if !f.Embedded() {
+			repr = append(repr, (" " + name)...)
+		} else {
+			// Embedded field
+			if ft.Kind() == abi.Pointer {
+				// Embedded ** and *interface{} are illegal
+				elem := ft.Elem()
+				if k := elem.Kind(); k == abi.Pointer || k == abi.Interface {
+					panic("reflect.StructOf: illegal embedded field type " +
+						stringFor(ft))
+				}
+			}
+
+			switch ft.Kind() {
+			case abi.Interface:
+				ift := (*interfaceType)(unsafe.Pointer(ft))
+				for j := range ift.Methods {
+					ms = append(ms, structOfMetCand{
+						FieldType: f.Typ,
+						MethodIdx: j,
+					})
+				}
+
+			case abi.Pointer:
+				ptr := (*ptrType)(unsafe.Pointer(ft))
+				if unt := ptr.Uncommon(); unt != nil {
+					for j := range unt.Methods() {
+						ms = append(ms, structOfMetCand{
+							FieldType: f.Typ,
+							MethodIdx: j,
+						})
+					}
+				}
+
+			default:
+				if unt := ft.Uncommon(); unt != nil {
+					for j := range unt.Methods() {
+						ms = append(ms, structOfMetCand{
+							FieldType: f.Typ,
+							MethodIdx: j,
+						})
+					}
+				}
+
+				if ft.PtrToThis != 0 {
+					pft := typeOffFor(ft, ft.PtrToThis)
+					if unt := pft.Uncommon(); unt != nil {
+						for j := range unt.Methods() {
+							ms = append(ms, structOfMetCand{
+								FieldType: f.Typ,
+								MethodIdx: j,
+								PtrOnly:   true,
+							})
+						}
+					}
+				}
+			}
+		}
+		if _, dup := fset[name]; dup && name != "_" {
+			panic("reflect.StructOf: duplicate field " + name)
+		}
+		fset[name] = struct{}{}
+
+		hash = fnv1(hash,
+			byte(ft.Hash>>24), byte(ft.Hash>>16), byte(ft.Hash>>8), byte(ft.Hash))
+
+		repr = append(repr, (" " + stringFor(ft))...)
+		if f.Name.HasTag() {
+			hash = fnv1(hash, []byte(f.Name.Tag())...)
+			repr = append(repr, (" " + strconv.Quote(f.Name.Tag()))...)
+		}
+		if i < len(fields)-1 {
+			repr = append(repr, ';')
+		}
+
+		comparable = comparable && (ft.Equal != nil)
+
+		offset := align(size, uintptr(ft.Align_))
+		if offset < size {
+			panic("reflect.StructOf: struct size would exceed virtual address space")
+		}
+		if ft.Align_ > typalign {
+			typalign = ft.Align_
+		}
+		size = offset + ft.Size_
+		if size < offset {
+			panic("reflect.StructOf: struct size would exceed virtual address space")
+		}
+		f.Offset = offset
+
+		if ft.Size_ == 0 {
+			lastzero = size
+		}
+
+		fs[i] = f
+	}
+
+	if size > 0 && lastzero == size {
+		// This is a non-zero sized struct that ends in a
+		// zero-sized field. We add an extra byte of padding,
+		// to ensure that taking the address of the final
+		// zero-sized field can't manufacture a pointer to the
+		// next object in the heap. See issue 9401.
+		size++
+		if size == 0 {
+			panic("reflect.StructOf: struct size would exceed virtual address space")
+		}
+	}
+
+	if len(ms) > 0 {
+		// Sort candidate methods as the compiler would.
+		slices.SortFunc(ms, func(x, y structOfMetCand) int {
+			xn, yn := x.Name(), y.Name()
+			xpp, ypp := pkgPath(xn), pkgPath(yn)
+
+			switch {
+			case xpp < ypp:
+				return -1
+			case xpp > ypp:
+				return 1
+			case xn.Name() < yn.Name():
+				return -1
+			case xn.Name() > yn.Name():
+				return 1
+			case x.PtrOnly == y.PtrOnly:
+				// Conflict; will be sorted out below.
+				return 0
+			case x.PtrOnly:
+				return -1
+			default:
+				return 1
+			}
+		})
+
+		// Omit conflicting methods.
+		for i := 0; i < len(ms); {
+			name := ms[i].Name()
+			if _, ok := fset[name.Name()]; ok {
+				// Conflict with field name.
+				ms[i].Omit = true
+				i++
+				continue
+			}
+
+			pkgpath := pkgPath(name)
+			j := slices.IndexFunc(ms[i:], func(other structOfMetCand) bool {
+				oname := other.Name()
+				if oname.Name() != name.Name() {
+					return true
+				}
+				opkg := pkgPath(other.Name())
+				if opkg != pkgpath {
+					return true
+				}
+
+				return false
+			})
+			if j == -1 {
+				i++
+				continue
+			}
+			j += i + 1
+
+			// ms[i:j] sequence of potentially conflicting candidates
+			if !ms[j-1].PtrOnly {
+				for ms[i].PtrOnly {
+					ms[i].Omit = true
+					i++
+				}
+				if j == i+1 {
+					i++
+					continue
+				}
+			}
+
+			var (
+				winner     = -1
+				shallowest = 1 << 30
+			)
+			for ; i < j; i++ { // TODO: convert to BFS later
+				depth := ms[i].Depth()
+				switch {
+				case depth > shallowest:
+					ms[i].Omit = true
+				case depth == shallowest:
+					ms[i].Omit = true
+					if winner != -1 {
+						ms[winner].Omit = true
+						winner = -1
+					}
+				default: // depth < shallowest
+					shallowest = depth
+					if winner != -1 {
+						ms[winner].Omit = true
+					}
+					winner = i
+				}
+			}
+		}
+
+		for _, m := range ms {
+			if m.Omit {
+				continue
+			}
+
+			// TODO
+		}
+	}
+
+	var typ *structType
+	var ut *uncommonType
+
+	if len(methods) == 0 {
+		t := new(structTypeUncommon)
+		typ = &t.structType
+		ut = &t.u
+	} else {
+		// A *rtype representing a struct is followed directly in memory by an
+		// array of method objects representing the methods attached to the
+		// struct. To get the same layout for a run time generated type, we
+		// need an array directly following the uncommonType memory.
+		// A similar strategy is used for funcTypeFixed4, ...funcTypeFixedN.
+		tt := New(StructOf([]StructField{
+			{Name: "S", Type: TypeOf(structType{})},
+			{Name: "U", Type: TypeOf(uncommonType{})},
+			{Name: "M", Type: ArrayOf(len(methods), TypeOf(methods[0]))},
+		}))
+
+		typ = (*structType)(tt.Elem().Field(0).Addr().UnsafePointer())
+		ut = (*uncommonType)(tt.Elem().Field(1).Addr().UnsafePointer())
+
+		copy(tt.Elem().Field(2).Slice(0, len(methods)).Interface().([]abi.Method), methods)
+	}
+	ut.Mcount = uint16(len(methods))
+	xcount, _ := slices.BinarySearchFunc(methods, struct{}{},
+		func(method abi.Method, _ struct{}) int {
+			name := nameOffFor(&typ.Type, method.Name)
+			if name.IsExported() {
+				return -1
+			} else {
+				return 1
+			}
+		})
+	// TODO: could compute xcount while building methods
+	ut.Xcount = uint16(xcount)
+	ut.Moff = uint32(unsafe.Sizeof(uncommonType{}))
+
+	if len(fs) > 0 {
+		repr = append(repr, ' ')
+	}
+	repr = append(repr, '}')
+	hash = fnv1(hash, '}')
+	str := string(repr)
+
+	// Round the size up to be a multiple of the alignment.
+	s := align(size, uintptr(typalign))
+	if s < size {
+		panic("reflect.StructOf: struct size would exceed virtual address space")
+	}
+	size = s
+
+	// Make the struct type.
+	var istruct any = struct{}{}
+	prototype := *(**structType)(unsafe.Pointer(&istruct))
+	*typ = *prototype
+	typ.Fields = fs
+	if pkgpath != "" {
+		typ.PkgPath = newName(pkgpath, "", false, false)
+	}
+
+	// Look in cache.
+	if ts, ok := structLookupCache.m.Load(hash); ok {
+		for _, st := range ts.([]Type) {
+			t := st.common()
+			if haveIdenticalUnderlyingType(&typ.Type, t, true) {
+				return toType(t)
+			}
+		}
+	}
+
+	// Not in cache, lock and retry.
+	structLookupCache.Lock()
+	defer structLookupCache.Unlock()
+	if ts, ok := structLookupCache.m.Load(hash); ok {
+		for _, st := range ts.([]Type) {
+			t := st.common()
+			if haveIdenticalUnderlyingType(&typ.Type, t, true) {
+				return toType(t)
+			}
+		}
+	}
+
+	addToCache := func(t Type) Type {
+		var ts []Type
+		if ti, ok := structLookupCache.m.Load(hash); ok {
+			ts = ti.([]Type)
+		}
+		structLookupCache.m.Store(hash, append(ts, t))
+		return t
+	}
+
+	// Look in known types.
+	for _, t := range typesByString(str) {
+		if haveIdenticalUnderlyingType(&typ.Type, t, true) {
+			// even if 't' wasn't a structType with methods, we should be ok
+			// as the 'u uncommonType' field won't be accessed except when
+			// tflag&abi.TFlagUncommon is set.
+			return addToCache(toType(t))
+		}
+	}
+
+	typ.Str = resolveReflectName(newName(str, "", false, false))
+	if isRegularMemory(toType(&typ.Type)) {
+		typ.TFlag = abi.TFlagRegularMemory
+	} else {
+		typ.TFlag = 0
+	}
+	typ.Hash = hash
+	typ.Size_ = size
+	typ.PtrBytes = typeptrdata(&typ.Type)
+	typ.Align_ = typalign
+	typ.FieldAlign_ = typalign
+	typ.PtrToThis = 0
+	if len(methods) > 0 {
+		typ.TFlag |= abi.TFlagUncommon
+	}
+
+	if typ.PtrBytes == 0 {
+		typ.GCData = nil
+	} else if typ.PtrBytes <= abi.MaxPtrmaskBytes*8*goarch.PtrSize {
+		bv := new(bitVector)
+		addTypeBits(bv, 0, &typ.Type)
+		typ.GCData = &bv.data[0]
+	} else {
+		// Runtime will build the mask if needed. We just need to allocate
+		// space to store it.
+		typ.TFlag |= abi.TFlagGCMaskOnDemand
+		typ.GCData = (*byte)(unsafe.Pointer(new(uintptr)))
+		if runtime.GOOS == "aix" {
+			typ.GCData = adjustAIXGCData(typ.GCData)
+		}
+	}
+
+	typ.Equal = nil
+	if comparable {
+		typ.Equal = func(p, q unsafe.Pointer) bool {
+			for _, ft := range typ.Fields {
+				pi := add(p, ft.Offset, "&x.field safe")
+				qi := add(q, ft.Offset, "&x.field safe")
+				if !ft.Typ.Equal(pi, qi) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+
+	switch {
+	case typ.Size_ == goarch.PtrSize && typ.PtrBytes == goarch.PtrSize:
+		typ.TFlag |= abi.TFlagDirectIface
+	default:
+		typ.TFlag &^= abi.TFlagDirectIface
+	}
+
+	// TODO: build pointer type.
+	_ = pmethods
+
+	return addToCache(toType(&typ.Type))
 }
 
 // StructOf returns the struct type containing fields.
