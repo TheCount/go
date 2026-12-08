@@ -2447,8 +2447,35 @@ func (c *structOfMetCand) Depth() int {
 	return d
 }
 
+func (c *structOfMetCand) sourceFunc() Value {
+	ftyp := c.FieldType
+	if c.PtrOnly {
+		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
+	}
+	m := ftyp.Uncommon().Methods()[c.MethodIdx]
+	methodType := toType(typeOffFor(ftyp, m.Mtyp))
+
+	in := make([]Type, methodType.NumIn()+1)
+	in[0] = toType(ftyp)
+	for i := 0; i < methodType.NumIn(); i++ {
+		in[i+1] = methodType.In(i)
+	}
+	out := make([]Type, methodType.NumOut())
+	for i := range out {
+		out[i] = methodType.Out(i)
+	}
+	fnType := FuncOf(in, out, methodType.IsVariadic()).(*rtype)
+	fn := funcHandle(uintptr(textOffFor(ftyp, m.Tfn)))
+	return Value{&fnType.t, unsafe.Pointer(&fn), flag(Func)}
+}
+
 func (c *structOfMetCand) makeFunc(receiver Type) Value {
 	methodType := toType(c.Type())
+	var sourceFunc Value
+	if c.FieldType.Kind() != abi.Interface {
+		sourceFunc = c.sourceFunc()
+	}
+
 	in := make([]Type, methodType.NumIn()+1)
 	in[0] = receiver
 	for i := 0; i < methodType.NumIn(); i++ {
@@ -2469,14 +2496,21 @@ func (c *structOfMetCand) makeFunc(receiver Type) Value {
 		if c.PtrOnly {
 			field = field.Addr()
 		}
-		method := field.MethodByName(c.Name().Name())
-		if !method.IsValid() {
-			panic("reflect: StructOf: cannot call unexported promoted method")
+		if c.FieldType.Kind() == abi.Interface {
+			method := makeMethodValue(field, c.MethodIdx)
+			if methodType.IsVariadic() {
+				return method.CallSlice(args[1:])
+			}
+			return method.Call(args[1:])
 		}
+
+		callArgs := make([]Value, 0, len(args))
+		callArgs = append(callArgs, field)
+		callArgs = append(callArgs, args[1:]...)
 		if methodType.IsVariadic() {
-			return method.CallSlice(args[1:])
+			return sourceFunc.CallSlice(callArgs)
 		}
-		return method.Call(args[1:])
+		return sourceFunc.Call(callArgs)
 	})
 }
 
