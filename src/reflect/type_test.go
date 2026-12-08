@@ -6,6 +6,7 @@ package reflect_test
 
 import (
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -53,9 +54,175 @@ func TestStructOfEmbeddedIfaceMethodCall(t *testing.T) {
 	)
 
 	x := v.Interface().(Named)
-	shouldPanic("StructOf does not support methods of embedded interfaces", func() {
-		_ = x.Name()
+	if got, want := x.Name(), "string"; got != want {
+		t.Errorf("Name() = %q, want %q", got, want)
+	}
+}
+
+type StructOfPromotedBase struct {
+	Value int
+}
+
+func (b StructOfPromotedBase) Alpha(n int) int { return b.Value + n }
+func (b StructOfPromotedBase) Zulu() int       { return b.Value }
+func (b *StructOfPromotedBase) Pointer() int   { return b.Value }
+
+type StructOfPromotedMiddle struct {
+	StructOfPromotedBase
+}
+
+type StructOfPromotedDeep struct {
+	StructOfPromotedMiddle
+}
+
+type StructOfPromotedOther struct{}
+
+func (StructOfPromotedOther) Alpha(n int) int { return n + 200 }
+func (StructOfPromotedOther) Beta()           {}
+
+type StructOfPromotedShadow struct {
+	StructOfPromotedBase
+}
+
+func (StructOfPromotedShadow) Alpha(n int) int { return n + 100 }
+
+type StructOfPromotedRecursive struct {
+	*StructOfPromotedRecursive
+	StructOfPromotedBase
+}
+
+func TestStructOfPromotedMethods(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks are currently supported only on linux/amd64")
+	}
+
+	baseType := reflect.TypeFor[StructOfPromotedBase]()
+	typ := reflect.StructOf([]reflect.StructField{
+		{Name: "Extra", Type: reflect.TypeFor[int]()},
+		{Name: "StructOfPromotedBase", Type: baseType, Anonymous: true},
 	})
+	v := reflect.New(typ).Elem()
+	v.Field(1).Set(reflect.ValueOf(StructOfPromotedBase{Value: 5}))
+	if got := typ.Method(0).Func.Call([]reflect.Value{v, reflect.ValueOf(3)})[0].Int(); got != 8 {
+		t.Errorf("method Func Alpha(3) = %d, want 8", got)
+	}
+	if got := v.MethodByName("Alpha").Call([]reflect.Value{reflect.ValueOf(3)})[0].Int(); got != 8 {
+		t.Errorf("Alpha(3) = %d, want 8", got)
+	}
+	if _, ok := typ.MethodByName("Pointer"); ok {
+		t.Error("value embedding promoted a pointer-receiver method")
+	}
+	ptrMethodType := reflect.PointerTo(typ)
+	if _, ok := ptrMethodType.MethodByName("Pointer"); !ok {
+		t.Fatal("pointer type did not promote a pointer-receiver method")
+	}
+	ptrValue := reflect.New(typ)
+	ptrValue.Elem().Field(1).Set(reflect.ValueOf(StructOfPromotedBase{Value: 6}))
+	if got := ptrValue.MethodByName("Pointer").Call(nil)[0].Int(); got != 6 {
+		t.Errorf("pointer receiver Pointer() = %d, want 6", got)
+	}
+	if got := ptrValue.Interface().(interface{ Pointer() int }).Pointer(); got != 6 {
+		t.Errorf("pointer interface Pointer() = %d, want 6", got)
+	}
+
+	ptrType := reflect.StructOf([]reflect.StructField{
+		{Name: "StructOfPromotedBase", Type: reflect.PointerTo(baseType), Anonymous: true},
+		{Name: "Extra", Type: reflect.TypeFor[int]()},
+	})
+	ptrValue = reflect.New(ptrType).Elem()
+	ptrValue.Field(0).Set(reflect.ValueOf(&StructOfPromotedBase{Value: 7}))
+	if got := ptrValue.MethodByName("Pointer").Call(nil)[0].Int(); got != 7 {
+		t.Errorf("Pointer() = %d, want 7", got)
+	}
+	if got := ptrValue.Interface().(interface{ Pointer() int }).Pointer(); got != 7 {
+		t.Errorf("interface Pointer() = %d, want 7", got)
+	}
+
+	nestedType := reflect.StructOf([]reflect.StructField{
+		{Name: "StructOfPromotedMiddle", Type: reflect.TypeFor[StructOfPromotedMiddle](), Anonymous: true},
+	})
+	nestedValue := reflect.New(nestedType).Elem()
+	nestedValue.Field(0).Set(reflect.ValueOf(StructOfPromotedMiddle{StructOfPromotedBase{Value: 9}}))
+	if got := nestedValue.Interface().(interface{ Zulu() int }).Zulu(); got != 9 {
+		t.Errorf("nested Zulu() = %d, want 9", got)
+	}
+
+	recursiveType := reflect.StructOf([]reflect.StructField{
+		{Name: "StructOfPromotedRecursive", Type: reflect.TypeFor[StructOfPromotedRecursive](), Anonymous: true},
+	})
+	if _, ok := recursiveType.MethodByName("Zulu"); !ok {
+		t.Error("recursive embedding did not promote Zulu")
+	}
+
+	ambiguousType := reflect.StructOf([]reflect.StructField{
+		{Name: "StructOfPromotedOther", Type: reflect.TypeFor[StructOfPromotedOther](), Anonymous: true},
+		{Name: "StructOfPromotedBase", Type: baseType, Anonymous: true},
+	})
+	if got, want := ambiguousType.NumMethod(), 2; got != want {
+		t.Fatalf("NumMethod() = %d, want %d", got, want)
+	}
+	for i, want := range []string{"Beta", "Zulu"} {
+		if got := ambiguousType.Method(i).Name; got != want {
+			t.Errorf("Method(%d).Name = %q, want %q", i, got, want)
+		}
+	}
+	if _, ok := ambiguousType.MethodByName("Alpha"); ok {
+		t.Error("ambiguous Alpha method was promoted")
+	}
+
+	depthType := reflect.StructOf([]reflect.StructField{
+		{Name: "StructOfPromotedDeep", Type: reflect.TypeFor[StructOfPromotedDeep](), Anonymous: true},
+		{Name: "StructOfPromotedBase", Type: baseType, Anonymous: true},
+	})
+	depthValue := reflect.New(depthType).Elem()
+	depthValue.Field(0).Set(reflect.ValueOf(StructOfPromotedDeep{
+		StructOfPromotedMiddle{StructOfPromotedBase{Value: 10}},
+	}))
+	depthValue.Field(1).Set(reflect.ValueOf(StructOfPromotedBase{Value: 20}))
+	if got := depthValue.Interface().(interface{ Alpha(int) int }).Alpha(1); got != 21 {
+		t.Errorf("shallower Alpha(1) = %d, want 21", got)
+	}
+
+	shadowType := reflect.StructOf([]reflect.StructField{
+		{Name: "StructOfPromotedShadow", Type: reflect.TypeFor[StructOfPromotedShadow](), Anonymous: true},
+	})
+	shadowValue := reflect.New(shadowType).Elem()
+	shadowValue.Field(0).Set(reflect.ValueOf(StructOfPromotedShadow{}))
+	if got := shadowValue.Interface().(interface{ Alpha(int) int }).Alpha(1); got != 101 {
+		t.Errorf("shadowed Alpha(1) = %d, want 101", got)
+	}
+}
+
+func TestStructOfPromotedMethodsConcurrent(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks are currently supported only on linux/amd64")
+	}
+
+	fields := []reflect.StructField{
+		{Name: "StructOfPromotedBase", Type: reflect.TypeFor[StructOfPromotedBase](), Anonymous: true},
+		{Name: "ConcurrentExtra", Type: reflect.TypeFor[int]()},
+	}
+	const n = 8
+	types := make(chan reflect.Type, n)
+	for range n {
+		go func() {
+			typ := reflect.StructOf(fields)
+			if _, ok := reflect.PointerTo(typ).MethodByName("Pointer"); !ok {
+				t.Error("pointer type did not promote Pointer")
+			}
+			types <- typ
+		}()
+	}
+
+	var first reflect.Type
+	for range n {
+		typ := <-types
+		if first == nil {
+			first = typ
+		} else if typ != first {
+			t.Errorf("StructOf returned different types: %v and %v", first, typ)
+		}
+	}
 }
 
 func TestIsRegularMemory(t *testing.T) {
