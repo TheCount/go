@@ -63,9 +63,9 @@ type StructOfPromotedBase struct {
 	Value int
 }
 
-func (b StructOfPromotedBase) Alpha(n int) int { return b.Value + n }
-func (b StructOfPromotedBase) Zulu() int       { return b.Value }
-func (b *StructOfPromotedBase) Pointer() int   { return b.Value }
+func (b StructOfPromotedBase) A(n int) int   { return b.Value + n }
+func (b StructOfPromotedBase) Z() int        { return b.Value }
+func (b *StructOfPromotedBase) Pointer() int { return b.Value }
 
 type StructOfPromotedMiddle struct {
 	StructOfPromotedBase
@@ -77,18 +77,39 @@ type StructOfPromotedDeep struct {
 
 type StructOfPromotedOther struct{}
 
-func (StructOfPromotedOther) Alpha(n int) int { return n + 200 }
-func (StructOfPromotedOther) Beta()           {}
+func (StructOfPromotedOther) A(n int) int { return n + 200 }
+func (StructOfPromotedOther) B()          {}
 
 type StructOfPromotedShadow struct {
 	StructOfPromotedBase
 }
 
-func (StructOfPromotedShadow) Alpha(n int) int { return n + 100 }
+func (StructOfPromotedShadow) A(n int) int { return n + 100 }
 
 type StructOfPromotedRecursive struct {
 	*StructOfPromotedRecursive
 	StructOfPromotedBase
+}
+
+type StructOfPromotedExported struct {
+	E int
+}
+
+func (e StructOfPromotedExported) Exported(n int) int {
+	return e.E + n
+}
+
+type StructOfPromotedNotExported struct {
+	NE int
+}
+
+func (ne StructOfPromotedNotExported) notExported(n int) int {
+	return ne.NE + n
+}
+
+type StructOfPromotedExportedTestI interface {
+	Exported(int) int
+	notExported(int) int
 }
 
 func TestStructOfPromotedMethods(t *testing.T) {
@@ -104,10 +125,10 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	v := reflect.New(typ).Elem()
 	v.Field(1).Set(reflect.ValueOf(StructOfPromotedBase{Value: 5}))
 	if got := typ.Method(0).Func.Call([]reflect.Value{v, reflect.ValueOf(3)})[0].Int(); got != 8 {
-		t.Errorf("method Func Alpha(3) = %d, want 8", got)
+		t.Errorf("method Func A(3) = %d, want 8", got)
 	}
-	if got := v.MethodByName("Alpha").Call([]reflect.Value{reflect.ValueOf(3)})[0].Int(); got != 8 {
-		t.Errorf("Alpha(3) = %d, want 8", got)
+	if got := v.MethodByName("A").Call([]reflect.Value{reflect.ValueOf(3)})[0].Int(); got != 8 {
+		t.Errorf("A(3) = %d, want 8", got)
 	}
 	if _, ok := typ.MethodByName("Pointer"); ok {
 		t.Error("value embedding promoted a pointer-receiver method")
@@ -143,15 +164,15 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	})
 	nestedValue := reflect.New(nestedType).Elem()
 	nestedValue.Field(0).Set(reflect.ValueOf(StructOfPromotedMiddle{StructOfPromotedBase{Value: 9}}))
-	if got := nestedValue.Interface().(interface{ Zulu() int }).Zulu(); got != 9 {
-		t.Errorf("nested Zulu() = %d, want 9", got)
+	if got := nestedValue.Interface().(interface{ Z() int }).Z(); got != 9 {
+		t.Errorf("nested Z() = %d, want 9", got)
 	}
 
 	recursiveType := reflect.StructOf([]reflect.StructField{
 		{Name: "StructOfPromotedRecursive", Type: reflect.TypeFor[StructOfPromotedRecursive](), Anonymous: true},
 	})
-	if _, ok := recursiveType.MethodByName("Zulu"); !ok {
-		t.Error("recursive embedding did not promote Zulu")
+	if _, ok := recursiveType.MethodByName("Z"); !ok {
+		t.Error("recursive embedding did not promote Z")
 	}
 
 	ambiguousType := reflect.StructOf([]reflect.StructField{
@@ -161,13 +182,13 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	if got, want := ambiguousType.NumMethod(), 2; got != want {
 		t.Fatalf("NumMethod() = %d, want %d", got, want)
 	}
-	for i, want := range []string{"Beta", "Zulu"} {
+	for i, want := range []string{"B", "Z"} {
 		if got := ambiguousType.Method(i).Name; got != want {
 			t.Errorf("Method(%d).Name = %q, want %q", i, got, want)
 		}
 	}
-	if _, ok := ambiguousType.MethodByName("Alpha"); ok {
-		t.Error("ambiguous Alpha method was promoted")
+	if _, ok := ambiguousType.MethodByName("A"); ok {
+		t.Error("ambiguous method A was promoted")
 	}
 
 	depthType := reflect.StructOf([]reflect.StructField{
@@ -179,8 +200,8 @@ func TestStructOfPromotedMethods(t *testing.T) {
 		StructOfPromotedMiddle{StructOfPromotedBase{Value: 10}},
 	}))
 	depthValue.Field(1).Set(reflect.ValueOf(StructOfPromotedBase{Value: 20}))
-	if got := depthValue.Interface().(interface{ Alpha(int) int }).Alpha(1); got != 21 {
-		t.Errorf("shallower Alpha(1) = %d, want 21", got)
+	if got := depthValue.Interface().(interface{ A(int) int }).A(1); got != 21 {
+		t.Errorf("shallower A(1) = %d, want 21", got)
 	}
 
 	shadowType := reflect.StructOf([]reflect.StructField{
@@ -188,8 +209,33 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	})
 	shadowValue := reflect.New(shadowType).Elem()
 	shadowValue.Field(0).Set(reflect.ValueOf(StructOfPromotedShadow{}))
-	if got := shadowValue.Interface().(interface{ Alpha(int) int }).Alpha(1); got != 101 {
-		t.Errorf("shadowed Alpha(1) = %d, want 101", got)
+	if got := shadowValue.Interface().(interface{ A(int) int }).A(1); got != 101 {
+		t.Errorf("shadowed A(1) = %d, want 101", got)
+	}
+
+	mixedExportType := reflect.StructOf([]reflect.StructField{
+		{
+			Name:      "StructOfPromotedExported",
+			Type:      reflect.TypeFor[StructOfPromotedExported](),
+			Anonymous: true,
+		}, {
+			Name:      "StructOfPromotedNotExported",
+			Type:      reflect.TypeFor[StructOfPromotedNotExported](),
+			Anonymous: true,
+		},
+	})
+	mixedExportValue := reflect.New(mixedExportType).Elem()
+	mixedExportValue.Field(0).Set(reflect.ValueOf(StructOfPromotedExported{100}))
+	mixedExportValue.Field(1).Set(
+		reflect.ValueOf(StructOfPromotedNotExported{200}))
+	var mixedExportI StructOfPromotedExportedTestI
+	rMixedExportI := reflect.ValueOf(&mixedExportI).Elem()
+	rMixedExportI.Set(mixedExportValue)
+	if got := mixedExportI.Exported(42); got != 142 {
+		t.Errorf("Exported(42) = %d, want 142", got)
+	}
+	if got := mixedExportI.notExported(43); got != 243 {
+		t.Errorf("notExported(43) = %d, want 243", got)
 	}
 }
 

@@ -2296,8 +2296,8 @@ func isPaddedField(t Type, i int) bool {
 // structOfMetCand is a candidate for a promoted method in StructOf.
 type structOfMetCand struct {
 	FieldType *abi.Type
-	MethodIdx int
 	FieldIdx  int
+	MethodIdx int
 	PtrOnly   bool
 	Omit      bool // i. e., selector would be invalid
 }
@@ -2447,7 +2447,15 @@ func (c *structOfMetCand) Depth() int {
 	return d
 }
 
-func (c *structOfMetCand) sourceFunc() Value {
+// asFunc returns this candidate method as a Func value,
+// like Type.Method.Func with the receiver as first arg.
+//
+// TODO: using Type.Method(i).Func directly somehow upsets
+// the ld deadcode test.
+//
+// TODO: what of "Calling this method will force the linker
+// to retain all exported methods in all packages."?
+func (c *structOfMetCand) asFunc() Value {
 	ftyp := c.FieldType
 	if c.PtrOnly {
 		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
@@ -2469,13 +2477,12 @@ func (c *structOfMetCand) sourceFunc() Value {
 	return Value{&fnType.t, unsafe.Pointer(&fn), flag(Func)}
 }
 
+// makeFunc creates a wrapper around this method candidate
+// adapted to the given receiver type.
+//
+// TODO: wrapping function is not marked as wrapper.
 func (c *structOfMetCand) makeFunc(receiver Type) Value {
 	methodType := toType(c.Type())
-	var sourceFunc Value
-	if c.FieldType.Kind() != abi.Interface {
-		sourceFunc = c.sourceFunc()
-	}
-
 	in := make([]Type, methodType.NumIn()+1)
 	in[0] = receiver
 	for i := 0; i < methodType.NumIn(); i++ {
@@ -2497,6 +2504,8 @@ func (c *structOfMetCand) makeFunc(receiver Type) Value {
 			field = field.Addr()
 		}
 		if c.FieldType.Kind() == abi.Interface {
+			// NOTE: makeMethodValue is safe to call for unexported interface
+			// methods (but not for unexported non-interface methods).
 			method := makeMethodValue(field, c.MethodIdx)
 			if methodType.IsVariadic() {
 				return method.CallSlice(args[1:])
@@ -2508,9 +2517,9 @@ func (c *structOfMetCand) makeFunc(receiver Type) Value {
 		callArgs = append(callArgs, field)
 		callArgs = append(callArgs, args[1:]...)
 		if methodType.IsVariadic() {
-			return sourceFunc.CallSlice(callArgs)
+			return c.asFunc().CallSlice(callArgs)
 		}
-		return sourceFunc.Call(callArgs)
+		return c.asFunc().Call(callArgs)
 	})
 }
 
@@ -2518,6 +2527,7 @@ func structOfMethodPC(c *structOfMetCand, receiver Type) unsafe.Pointer {
 	fn := c.makeFunc(receiver)
 	pc, err := thunkContexts.AllocThunk(fn.ptr)
 	if err != nil {
+		// TODO: or return a method PC that panics when called
 		panic("reflect: StructOf: " + err.Error())
 	}
 	return unsafe.Pointer(pc)
@@ -2592,8 +2602,8 @@ func StructOf(fields []StructField) Type {
 				for j := range ift.Methods {
 					ms = append(ms, structOfMetCand{
 						FieldType: f.Typ,
-						MethodIdx: j,
 						FieldIdx:  i,
+						MethodIdx: j,
 					})
 				}
 
@@ -2603,8 +2613,8 @@ func StructOf(fields []StructField) Type {
 					for j := range unt.Methods() {
 						ms = append(ms, structOfMetCand{
 							FieldType: f.Typ,
-							MethodIdx: j,
 							FieldIdx:  i,
+							MethodIdx: j,
 						})
 					}
 				}
@@ -2614,8 +2624,8 @@ func StructOf(fields []StructField) Type {
 					for j := range unt.Methods() {
 						ms = append(ms, structOfMetCand{
 							FieldType: f.Typ,
-							MethodIdx: j,
 							FieldIdx:  i,
+							MethodIdx: j,
 						})
 					}
 				}
@@ -2626,8 +2636,8 @@ func StructOf(fields []StructField) Type {
 						for j := range unt.Methods() {
 							ms = append(ms, structOfMetCand{
 								FieldType: f.Typ,
-								MethodIdx: j,
 								FieldIdx:  i,
+								MethodIdx: j,
 								PtrOnly:   true,
 							})
 						}
@@ -2693,13 +2703,17 @@ func StructOf(fields []StructField) Type {
 			xpp, ypp := pkgPath(xn), pkgPath(yn)
 
 			switch {
-			case xpp < ypp:
+			case xn.IsExported() && !yn.IsExported():
 				return -1
-			case xpp > ypp:
+			case !xn.IsExported() && yn.IsExported():
 				return 1
 			case xn.Name() < yn.Name():
 				return -1
 			case xn.Name() > yn.Name():
+				return 1
+			case xpp < ypp:
+				return -1
+			case xpp > ypp:
 				return 1
 			case x.PtrOnly == y.PtrOnly:
 				// Conflict; will be sorted out below.
@@ -2721,24 +2735,27 @@ func StructOf(fields []StructField) Type {
 				continue
 			}
 
-			pkgpath := pkgPath(name)
-			j := slices.IndexFunc(ms[i:], func(other structOfMetCand) bool {
+			mPkgPath := pkgPath(name)
+			j := slices.IndexFunc(ms[i+1:], func(other structOfMetCand) bool {
 				oname := other.Name()
 				if oname.Name() != name.Name() {
 					return true
 				}
-				opkg := pkgPath(other.Name())
-				if opkg != pkgpath {
+				oPkgPath := pkgPath(other.Name())
+				if oPkgPath != mPkgPath {
 					return true
 				}
 
 				return false
 			})
 			if j == -1 {
+				j = len(ms[i+1:])
+			}
+			if j == 0 {
 				i++
 				continue
 			}
-			j += i
+			j += i + 1
 
 			// ms[i:j] sequence of potentially conflicting candidates
 			if !ms[j-1].PtrOnly {
@@ -2787,9 +2804,6 @@ func StructOf(fields []StructField) Type {
 			if m.Type() == nil {
 				m.Omit = true
 				continue
-			}
-			if pkgPath(name) != "" {
-				panic("reflect: embedded type with unexported method(s) not implemented")
 			}
 			method := abi.Method{
 				Name: resolveReflectName(name),
