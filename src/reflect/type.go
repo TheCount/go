@@ -465,6 +465,27 @@ func newName(n, tag string, exported, embedded bool) abi.Name {
 	return abi.NewName(n, tag, exported, embedded)
 }
 
+func nameWithPkgPath(n abi.Name, path string) abi.Name {
+	if path == "" || pkgPath(n) != "" {
+		return n
+	}
+
+	base := newName(n.Name(), n.Tag(), n.IsExported(), n.IsEmbedded())
+	off := 1
+	nameLen, nameLenLen := base.ReadVarint(off)
+	off += nameLenLen + nameLen
+	if base.HasTag() {
+		tagLen, tagLenLen := base.ReadVarint(off)
+		off += tagLenLen + tagLen
+	}
+	b := make([]byte, off+4)
+	copy(b, unsafe.Slice(base.Bytes, off))
+	b[0] |= 1 << 2
+	pathOff := int32(resolveReflectName(newName(path, "", false, false)))
+	copy(b[off:], (*[4]byte)(unsafe.Pointer(&pathOff))[:])
+	return abi.Name{Bytes: &b[0]}
+}
+
 /*
  * The compiler knows the exact layout of all the data structures above.
  * The compiler does not know about the data structures and methods below.
@@ -2317,6 +2338,25 @@ func (c *structOfMetCand) Name() abi.Name {
 	return nameOffFor(ftyp, m.Name)
 }
 
+func (c *structOfMetCand) PkgPath() string {
+	name := c.Name()
+	if path := pkgPath(name); path != "" {
+		return path
+	}
+
+	ftyp := c.FieldType
+	if c.PtrOnly {
+		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
+	}
+	if ftyp.Kind() == abi.Interface {
+		return (*interfaceType)(unsafe.Pointer(ftyp)).PkgPath.Name()
+	}
+	if uncommon := ftyp.Uncommon(); uncommon != nil {
+		return nameOffFor(ftyp, uncommon.PkgPath).Name()
+	}
+	return ""
+}
+
 func (c *structOfMetCand) Type() *abi.Type {
 	ftyp := c.FieldType
 	if c.PtrOnly {
@@ -2700,7 +2740,7 @@ func StructOf(fields []StructField) Type {
 		// Sort candidate methods as the compiler would.
 		slices.SortFunc(ms, func(x, y structOfMetCand) int {
 			xn, yn := x.Name(), y.Name()
-			xpp, ypp := pkgPath(xn), pkgPath(yn)
+			xpp, ypp := x.PkgPath(), y.PkgPath()
 
 			switch {
 			case xn.IsExported() && !yn.IsExported():
@@ -2735,13 +2775,13 @@ func StructOf(fields []StructField) Type {
 				continue
 			}
 
-			mPkgPath := pkgPath(name)
+			mPkgPath := ms[i].PkgPath()
 			j := slices.IndexFunc(ms[i+1:], func(other structOfMetCand) bool {
 				oname := other.Name()
 				if oname.Name() != name.Name() {
 					return true
 				}
-				oPkgPath := pkgPath(other.Name())
+				oPkgPath := other.PkgPath()
 				if oPkgPath != mPkgPath {
 					return true
 				}
@@ -2804,6 +2844,9 @@ func StructOf(fields []StructField) Type {
 			if m.Type() == nil {
 				m.Omit = true
 				continue
+			}
+			if !name.IsExported() {
+				name = nameWithPkgPath(name, m.PkgPath())
 			}
 			method := abi.Method{
 				Name: resolveReflectName(name),
