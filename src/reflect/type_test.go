@@ -112,6 +112,18 @@ type StructOfPromotedExportedTestI interface {
 	notExported(int) int
 }
 
+type StructOfPromotedFieldConflictA struct {
+	A int
+}
+
+func (StructOfPromotedFieldConflictA) B() {}
+
+type StructOfPromotedFieldConflictB struct {
+	B int
+}
+
+func (StructOfPromotedFieldConflictB) A() {}
+
 func TestStructOfPromotedMethods(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("StructOf method thunks are currently supported only on linux/amd64")
@@ -236,6 +248,21 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	}
 	if got := mixedExportI.notExported(43); got != 243 {
 		t.Errorf("notExported(43) = %d, want 243", got)
+	}
+
+	fieldConflictType := reflect.StructOf([]reflect.StructField{
+		{
+			Name:      "StructOfPromotedFieldConflictA",
+			Type:      reflect.TypeFor[StructOfPromotedFieldConflictA](),
+			Anonymous: true,
+		}, {
+			Name:      "StructOfPromotedFieldConflictB",
+			Type:      reflect.TypeFor[StructOfPromotedFieldConflictB](),
+			Anonymous: true,
+		},
+	})
+	if numMethod := fieldConflictType.NumMethod(); numMethod != 0 {
+		t.Errorf("type has %d methods despite field conflicts", numMethod)
 	}
 }
 

@@ -2487,6 +2487,108 @@ func (c *structOfMetCand) Depth() int {
 	return d
 }
 
+// structOfPromotedFieldDepth reports the shallowest depth at which name is
+// present as a field promoted from fields.
+//
+// TODO: instead of cloning the BFS implementation from
+// structType.FieldByNameFunc for our purposes here, factor it out so that
+// both FieldByNameFunc and this function can use it.
+// Specifically, FieldByNameFunc doesn't tell us *why* a field isn't there
+// (doesn't exist at all vs. no unique shallowest-depth instance;
+// in the first case, it's OK to have a method take the name, in the second,
+// it might not be).
+// Also, FieldByNameFunc doesn't take package names
+// (because its behavior for unexported fields is not well-defined,
+// see https://golang.org/issue/4876).
+func structOfPromotedFieldDepth(
+	fields []structField, name, pkg string,
+) (int, bool) {
+	type scan struct {
+		typ *structType
+	}
+
+	for i := range fields {
+		f := &fields[i]
+		if f.Name.Name() == name && pkgPath(f.Name) == pkg {
+			return 0, true
+		}
+	}
+
+	current := []scan{}
+	next := []scan{}
+	nextCount := map[*structType]int{}
+	for i := range fields {
+		f := &fields[i]
+		if !f.Embedded() {
+			continue
+		}
+		ft := f.Typ
+		if ft.Kind() == abi.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() != abi.Struct {
+			continue
+		}
+		t := (*structType)(unsafe.Pointer(ft))
+		nextCount[t]++
+		next = append(next, scan{t})
+	}
+
+	visited := map[*structType]bool{}
+	for depth := 1; len(next) > 0; depth++ {
+		current = next
+		next = nil
+		count := nextCount
+		nextCount = nil
+
+		for _, s := range current {
+			t := s.typ
+			if visited[t] {
+				continue
+			}
+			visited[t] = true
+			for i := range t.Fields {
+				f := &t.Fields[i]
+				if f.Name.Name() == name && pkgPath(f.Name) == pkg {
+					return depth, true
+				}
+			}
+		}
+
+		for _, s := range current {
+			t := s.typ
+			if count[t] > 1 {
+				continue
+			}
+			for i := range t.Fields {
+				f := &t.Fields[i]
+				if !f.Embedded() {
+					continue
+				}
+				ft := f.Typ
+				if ft.Kind() == abi.Pointer {
+					ft = ft.Elem()
+				}
+				if ft.Kind() != abi.Struct {
+					continue
+				}
+				child := (*structType)(unsafe.Pointer(ft))
+				if visited[child] {
+					continue
+				}
+				if nextCount == nil {
+					nextCount = map[*structType]int{}
+				}
+				if nextCount[child] == 0 {
+					next = append(next, scan{child})
+				}
+				nextCount[child]++
+			}
+		}
+	}
+	return 0, false
+}
+
 // asFunc returns this candidate method as a Func value,
 // like Type.Method.Func with the receiver as first arg.
 //
@@ -2777,6 +2879,16 @@ func StructOf(fields []StructField) Type {
 			name := ms[i].Name()
 			if _, ok := fset[name.Name()]; ok {
 				// Conflict with field name.
+				ms[i].Omit = true
+				i++
+				continue
+			}
+			fieldPkg := ms[i].PkgPath()
+			if name.IsExported() {
+				fieldPkg = ""
+			}
+			if depth, ok := structOfPromotedFieldDepth(fs, name.Name(), fieldPkg); ok && depth <= ms[i].Depth()+1 {
+				// Conflict with promoted field name.
 				ms[i].Omit = true
 				i++
 				continue
