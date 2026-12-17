@@ -3070,7 +3070,13 @@ func StructOf(fields []StructField) Type {
 			if !m.PtrOnly {
 				var tfnPC abi.TextOff
 				if notInHeap {
+					// TODO: can't seem to use MakeFunc (via structOfMethodPC)
+					// here because it allocates stuff on the heap.
+					// Need to find a workaround or document this deficiency.
+					// Since sys.NotInHeap is internal, maybe this case never applies
+					// for users?
 					tfnPC = resolveReflectText(unsafe.Pointer(
+						// TODO: use dedicated stub
 						abi.FuncPCABIInternal(embeddedIfaceMethStub)))
 				} else {
 					tfnPC = resolveReflectText(structOfMethodPC(m, toType(&typ.Type)))
