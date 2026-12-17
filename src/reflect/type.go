@@ -480,7 +480,7 @@ func nameWithPkgPath(n abi.Name, path string) abi.Name {
 	}
 	b := make([]byte, off+4)
 	copy(b, unsafe.Slice(base.Bytes, off))
-	b[0] |= 1 << 2
+	b[0] |= 1 << 2 // pkgPath follows
 	pathOff := int32(resolveReflectName(newName(path, "", false, false)))
 	copy(b[off:], (*[4]byte)(unsafe.Pointer(&pathOff))[:])
 	return abi.Name{Bytes: &b[0]}
@@ -2738,30 +2738,32 @@ func StructOf(fields []StructField) Type {
 
 	if len(ms) > 0 {
 		// Sort candidate methods as the compiler would.
+		// See types.CompareSym in the compiler.
 		slices.SortFunc(ms, func(x, y structOfMetCand) int {
 			xn, yn := x.Name(), y.Name()
+			xe, ye := xn.IsExported(), yn.IsExported()
 			xpp, ypp := x.PkgPath(), y.PkgPath()
 
 			switch {
-			case xn.IsExported() && !yn.IsExported():
+			case xe && !ye:
 				return -1
-			case !xn.IsExported() && yn.IsExported():
-				return 1
+			case !xe && ye:
+				return +1
 			case xn.Name() < yn.Name():
 				return -1
 			case xn.Name() > yn.Name():
-				return 1
-			case xpp < ypp:
+				return +1
+			case xpp < ypp && !xe:
 				return -1
-			case xpp > ypp:
-				return 1
+			case xpp > ypp && !xe:
+				return +1
 			case x.PtrOnly == y.PtrOnly:
 				// Conflict; will be sorted out below.
 				return 0
 			case x.PtrOnly:
 				return -1
 			default:
-				return 1
+				return +1
 			}
 		})
 
