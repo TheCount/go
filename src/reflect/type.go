@@ -2587,6 +2587,7 @@ func StructOf(fields []StructField) Type {
 		size       uintptr
 		typalign   uint8
 		comparable = true
+		notInHeap  = false
 		methods    []abi.Method
 		pmethods   []abi.Method
 
@@ -2611,6 +2612,10 @@ func StructOf(fields []StructField) Type {
 		}
 		f, fpkgpath := runtimeStructField(field)
 		ft := f.Typ
+		if ft.NotInHeap() {
+			// A struct with a not-in-heap field is not-in-heap.
+			notInHeap = true
+		}
 		if fpkgpath != "" {
 			if pkgpath == "" {
 				pkgpath = fpkgpath
@@ -2900,6 +2905,9 @@ func StructOf(fields []StructField) Type {
 	// TODO: could compute xcount while building methods
 	ut.Xcount = uint16(xcount)
 	ut.Moff = uint32(unsafe.Sizeof(uncommonType{}))
+	if notInHeap {
+		ut.Flags |= abi.UFlagNotInHeap
+	}
 
 	var ptyp *ptrType
 	var put *uncommonType
@@ -2997,7 +3005,7 @@ func StructOf(fields []StructField) Type {
 	typ.Align_ = typalign
 	typ.FieldAlign_ = typalign
 	typ.PtrToThis = 0
-	if len(methods) > 0 {
+	if len(methods) > 0 || notInHeap {
 		typ.TFlag |= abi.TFlagUncommon
 	}
 
@@ -3060,7 +3068,13 @@ func StructOf(fields []StructField) Type {
 			pi++
 
 			if !m.PtrOnly {
-				tfnPC := resolveReflectText(structOfMethodPC(m, toType(&typ.Type)))
+				var tfnPC abi.TextOff
+				if notInHeap {
+					tfnPC = resolveReflectText(unsafe.Pointer(
+						abi.FuncPCABIInternal(embeddedIfaceMethStub)))
+				} else {
+					tfnPC = resolveReflectText(structOfMethodPC(m, toType(&typ.Type)))
+				}
 				methods[mi].Tfn = tfnPC
 				if typ.IsDirectIface() {
 					methods[mi].Ifn = tfnPC
