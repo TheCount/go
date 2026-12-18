@@ -250,6 +250,20 @@ func TestStructOfPromotedMethods(t *testing.T) {
 		t.Errorf("notExported(43) = %d, want 243", got)
 	}
 
+	fieldDirectConflictType := reflect.StructOf([]reflect.StructField{
+		{
+			Name:      "StructOfPromotedFieldConflictA",
+			Type:      reflect.TypeFor[StructOfPromotedFieldConflictA](),
+			Anonymous: true,
+		}, {
+			Name: "B",
+			Type: reflect.TypeFor[int](),
+		},
+	})
+	if numMethod := fieldDirectConflictType.NumMethod(); numMethod != 0 {
+		t.Errorf("type has %d methods despite field conflict", numMethod)
+	}
+
 	fieldConflictType := reflect.StructOf([]reflect.StructField{
 		{
 			Name:      "StructOfPromotedFieldConflictA",
