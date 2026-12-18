@@ -107,6 +107,18 @@ func (ne StructOfPromotedNotExported) notExported(n int) int {
 	return ne.NE + n
 }
 
+type StructOfPromotedADepthInterface interface {
+	A(int) int
+}
+
+type StructOfPromotedAInterfaceMiddle struct {
+	StructOfPromotedADepthInterface
+}
+
+type StructOfPromotedPointerMiddle struct {
+	*StructOfPromotedBase
+}
+
 type StructOfPromotedExportedTestI interface {
 	Exported(int) int
 	notExported(int) int
@@ -309,6 +321,71 @@ func TestStructOfPromotedMethodsConcurrent(t *testing.T) {
 		} else if typ != first {
 			t.Errorf("StructOf returned different types: %v and %v", first, typ)
 		}
+	}
+}
+
+func TestStructOfPromotedInterfaceDepth(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks are currently supported only on linux/amd64")
+	}
+
+	interfaceShallowType := reflect.StructOf([]reflect.StructField{
+		{
+			Name:      "StructOfPromotedADepthInterface",
+			Type:      reflect.TypeFor[StructOfPromotedADepthInterface](),
+			Anonymous: true,
+		}, {
+			Name:      "StructOfPromotedMiddle",
+			Type:      reflect.TypeFor[StructOfPromotedMiddle](),
+			Anonymous: true,
+		},
+	})
+	interfaceShallowValue := reflect.New(interfaceShallowType).Elem()
+	interfaceShallowValue.Field(0).Set(
+		reflect.ValueOf(StructOfPromotedBase{Value: 30}))
+	got := interfaceShallowValue.Interface().(interface{ A(int) int }).A(1)
+	if got != 31 {
+		t.Errorf("shallow interface A(1) = %d, want 31", got)
+	}
+
+	concreteShallowType := reflect.StructOf([]reflect.StructField{
+		{
+			Name:      "StructOfPromotedBase",
+			Type:      reflect.TypeFor[StructOfPromotedBase](),
+			Anonymous: true,
+		}, {
+			Name:      "StructOfPromotedAInterfaceMiddle",
+			Type:      reflect.TypeFor[StructOfPromotedAInterfaceMiddle](),
+			Anonymous: true,
+		},
+	})
+	concreteShallowValue := reflect.New(concreteShallowType).Elem()
+	concreteShallowValue.Field(0).Set(reflect.ValueOf(
+		StructOfPromotedBase{Value: 40}))
+	got = concreteShallowValue.Interface().(interface{ A(int) int }).A(2)
+	if got != 42 {
+		t.Errorf("shallow concrete A(2) = %d, want 42", got)
+	}
+}
+
+func TestStructOfPromotedPointerMethodNested(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks are currently supported only on linux/amd64")
+	}
+
+	typ := reflect.StructOf([]reflect.StructField{
+		{
+			Name:      "StructOfPromotedPointerMiddle",
+			Type:      reflect.TypeFor[StructOfPromotedPointerMiddle](),
+			Anonymous: true,
+		},
+	})
+	value := reflect.New(typ)
+	value.Elem().Field(0).Set(reflect.ValueOf(StructOfPromotedPointerMiddle{
+		StructOfPromotedBase: &StructOfPromotedBase{Value: 50},
+	}))
+	if got := value.MethodByName("Pointer").Call(nil)[0].Int(); got != 50 {
+		t.Errorf("nested Pointer() = %d, want 50", got)
 	}
 }
 
