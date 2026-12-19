@@ -2385,7 +2385,7 @@ func (c *structOfMetCand) Depth() int {
 	visiting := make(map[visitKey]bool)
 	const maxDepth = int(^uint(0) >> 1)
 
-	var depth func(*abi.Type, bool) int
+	var depth func(*abi.Type, bool) int // used recursively
 	depth = func(t *abi.Type, ptrOnly bool) int {
 		if t.Kind() == abi.Pointer {
 			t = t.Elem()
@@ -2411,42 +2411,27 @@ func (c *structOfMetCand) Depth() int {
 			childPtrOnly := ptrOnly || ft.Kind() == abi.Pointer
 
 			var methodName abi.Name
-			found := false
-			find := func(mt *abi.Type) {
-				if found {
-					return
-				}
+			find := func(mt *abi.Type) bool {
 				if mt.Kind() == abi.Interface {
 					it := (*interfaceType)(unsafe.Pointer(mt))
 					for _, method := range it.Methods {
 						methodName = nameOffFor(mt, method.Name)
 						if methodName.Name() == name.Name() && pkgPath(methodName) == pkgPath(name) {
-							found = true
-							return
+							return true
 						}
 					}
-					return
-				}
-				if mt.Kind() == abi.Pointer {
-					if u := mt.Uncommon(); u != nil {
-						for _, method := range u.Methods() {
-							methodName = nameOffFor(mt, method.Name)
-							if methodName.Name() == name.Name() && pkgPath(methodName) == pkgPath(name) {
-								found = true
-								return
-							}
-						}
-					}
-					return
+					return false
 				}
 				if u := mt.Uncommon(); u != nil {
 					for _, method := range u.Methods() {
 						methodName = nameOffFor(mt, method.Name)
 						if methodName.Name() == name.Name() && pkgPath(methodName) == pkgPath(name) {
-							found = true
-							return
+							return true
 						}
 					}
+				}
+				if mt.Kind() == abi.Pointer {
+					return false
 				}
 				if childPtrOnly && mt.PtrToThis != 0 {
 					pt := typeOffFor(mt, mt.PtrToThis)
@@ -2454,15 +2439,14 @@ func (c *structOfMetCand) Depth() int {
 						for _, method := range u.Methods() {
 							methodName = nameOffFor(pt, method.Name)
 							if methodName.Name() == name.Name() && pkgPath(methodName) == pkgPath(name) {
-								found = true
-								return
+								return true
 							}
 						}
 					}
 				}
+				return false
 			}
-			find(ft)
-			if !found {
+			if !find(ft) {
 				continue
 			}
 
