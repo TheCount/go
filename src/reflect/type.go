@@ -2373,8 +2373,7 @@ func (c *structOfMetCand) Type() *abi.Type {
 }
 
 func (c *structOfMetCand) Depth() int {
-	name := c.Name()
-	if !name.IsEmbedded() {
+	if !c.Name().IsEmbedded() {
 		return 0
 	}
 
@@ -2410,43 +2409,8 @@ func (c *structOfMetCand) Depth() int {
 			ft := field.Typ
 			childPtrOnly := ptrOnly || ft.Kind() == abi.Pointer
 
-			var methodName abi.Name
-			find := func(mt *abi.Type) bool {
-				if mt.Kind() == abi.Interface {
-					it := (*interfaceType)(unsafe.Pointer(mt))
-					for _, method := range it.Methods {
-						methodName = nameOffFor(mt, method.Name)
-						if methodName.Name() == name.Name() && pkgPath(methodName) == pkgPath(name) {
-							return true
-						}
-					}
-					return false
-				}
-				if u := mt.Uncommon(); u != nil {
-					for _, method := range u.Methods() {
-						methodName = nameOffFor(mt, method.Name)
-						if methodName.Name() == name.Name() && pkgPath(methodName) == pkgPath(name) {
-							return true
-						}
-					}
-				}
-				if mt.Kind() == abi.Pointer {
-					return false
-				}
-				if childPtrOnly && mt.PtrToThis != 0 {
-					pt := typeOffFor(mt, mt.PtrToThis)
-					if u := pt.Uncommon(); u != nil {
-						for _, method := range u.Methods() {
-							methodName = nameOffFor(pt, method.Name)
-							if methodName.Name() == name.Name() && pkgPath(methodName) == pkgPath(name) {
-								return true
-							}
-						}
-					}
-				}
-				return false
-			}
-			if !find(ft) {
+			methodName, found := c.find(ft, childPtrOnly)
+			if !found {
 				continue
 			}
 
@@ -2469,6 +2433,55 @@ func (c *structOfMetCand) Depth() int {
 		return 0
 	}
 	return d
+}
+
+// find attempts to find this candidate in the given
+// embedded field type mt's method set.
+// If ptr is true, the method set of pointer-to-mt is also inspected.
+func (c *structOfMetCand) find(mt *abi.Type, ptr bool) (
+	methodName abi.Name, found bool,
+) {
+	name := c.Name()
+
+	if mt.Kind() == abi.Interface {
+		it := (*interfaceType)(unsafe.Pointer(mt))
+		for _, method := range it.Methods {
+			methodName = nameOffFor(mt, method.Name)
+			if methodName.Name() == name.Name() &&
+				pkgPath(methodName) == pkgPath(name) {
+				return methodName, true
+			}
+		}
+		return methodName, false
+	}
+
+	if u := mt.Uncommon(); u != nil {
+		for _, method := range u.Methods() {
+			methodName = nameOffFor(mt, method.Name)
+			if methodName.Name() == name.Name() &&
+				pkgPath(methodName) == pkgPath(name) {
+				return methodName, true
+			}
+		}
+	}
+
+	if mt.Kind() == abi.Pointer {
+		return methodName, false
+	}
+	if ptr && mt.PtrToThis != 0 {
+		pt := typeOffFor(mt, mt.PtrToThis)
+		if u := pt.Uncommon(); u != nil {
+			for _, method := range u.Methods() {
+				methodName = nameOffFor(pt, method.Name)
+				if methodName.Name() == name.Name() &&
+					pkgPath(methodName) == pkgPath(name) {
+					return methodName, true
+				}
+			}
+		}
+	}
+
+	return methodName, false
 }
 
 // structOfPromotedFieldDepth reports the shallowest depth at which name is
