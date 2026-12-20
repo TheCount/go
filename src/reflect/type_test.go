@@ -136,6 +136,98 @@ type StructOfPromotedFieldConflictB struct {
 
 func (StructOfPromotedFieldConflictB) A() {}
 
+type StructOfFindInterfaceMissA interface {
+	InterfaceMissA()
+}
+
+type StructOfFindInterfaceMissB interface {
+	InterfaceMissB()
+}
+
+type StructOfFindInterfaceMissStruct struct {
+	StructOfFindInterfaceMissA
+	StructOfFindInterfaceMissB
+}
+
+type StructOfFindPointerMissA struct{}
+
+func (*StructOfFindPointerMissA) PointerMissA() {}
+
+type StructOfFindPointerMissB struct{}
+
+func (*StructOfFindPointerMissB) PointerMissB() {}
+
+type StructOfFindPointerMissStruct struct {
+	*StructOfFindPointerMissA
+	*StructOfFindPointerMissB
+}
+
+type StructOfFindInterfaceX interface {
+	InterfaceFindX()
+}
+
+type StructOfFindInterfaceYA interface {
+	InterfaceFindYA()
+}
+
+type StructOfFindInterfaceYB interface {
+	InterfaceFindYB()
+}
+
+type StructOfFindInterfaceA struct {
+	StructOfFindInterfaceX
+	StructOfFindInterfaceYA
+}
+
+type StructOfFindInterfaceB struct {
+	StructOfFindInterfaceX
+	StructOfFindInterfaceYB
+}
+
+type StructOfFindPointerX struct{}
+
+func (*StructOfFindPointerX) PointerFindX() {}
+
+type StructOfFindPointerYA struct{}
+
+func (*StructOfFindPointerYA) PointerFindYA() {}
+
+type StructOfFindPointerYB struct{}
+
+func (*StructOfFindPointerYB) PointerFindYB() {}
+
+type StructOfFindPointerA struct {
+	*StructOfFindPointerX
+	*StructOfFindPointerYA
+}
+
+type StructOfFindPointerB struct {
+	*StructOfFindPointerX
+	*StructOfFindPointerYB
+}
+
+type StructOfFindStructX struct{}
+
+func (StructOfFindStructX) StructFindX() {}
+
+type StructOfFindStructXA struct{}
+
+func (StructOfFindStructXA) StructFindXA() {}
+
+type StructOfFindStructXB struct{}
+
+func (StructOfFindStructXB) StructFindXB() {}
+
+type StructOfFindStructA struct {
+	StructOfFindStructX
+	StructOfFindStructXA
+}
+
+type StructOfFindStructB struct {
+	StructOfFindStructX
+	StructOfFindStructXB
+}
+
 func TestStructOfPromotedMethods(t *testing.T) {
 	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
 		t.Skip("StructOf method thunks are currently supported only on linux/amd64")
@@ -289,6 +381,82 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	})
 	if numMethod := fieldConflictType.NumMethod(); numMethod != 0 {
 		t.Errorf("type has %d methods despite field conflicts", numMethod)
+	}
+
+	interfaceMissType := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfFindInterfaceMissStruct",
+		Type:      reflect.TypeFor[StructOfFindInterfaceMissStruct](),
+		Anonymous: true,
+	}})
+	for _, name := range []string{"InterfaceMissA", "InterfaceMissB"} {
+		if _, ok := interfaceMissType.MethodByName(name); !ok {
+			t.Errorf("interface method %s not promoted", name)
+		}
+	}
+
+	pointerMissType := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfFindPointerMissStruct",
+		Type:      reflect.TypeFor[StructOfFindPointerMissStruct](),
+		Anonymous: true,
+	}})
+	for _, name := range []string{"PointerMissA", "PointerMissB"} {
+		if _, ok := pointerMissType.MethodByName(name); !ok {
+			t.Errorf("pointer method %s not promoted", name)
+		}
+	}
+
+	findIType := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfFindInterfaceA",
+		Type:      reflect.TypeFor[StructOfFindInterfaceA](),
+		Anonymous: true,
+	}, {
+		Name:      "StructOfFindInterfaceB",
+		Type:      reflect.TypeFor[StructOfFindInterfaceB](),
+		Anonymous: true,
+	}})
+	if _, ok := findIType.MethodByName("InterfaceFindX"); ok {
+		t.Error("InterfaceFindX promoted despite ambiguity")
+	}
+	for _, name := range []string{"InterfaceFindYA", "InterfaceFindYB"} {
+		if _, ok := findIType.MethodByName(name); !ok {
+			t.Errorf("Interface method %s not promoted", name)
+		}
+	}
+
+	findPType := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfFindPointerA",
+		Type:      reflect.TypeFor[StructOfFindPointerA](),
+		Anonymous: true,
+	}, {
+		Name:      "StructOfFindPointerB",
+		Type:      reflect.TypeFor[StructOfFindPointerB](),
+		Anonymous: true,
+	}})
+	if _, ok := findPType.MethodByName("PointerFindX"); ok {
+		t.Error("PointerFindX promoted despite ambiguity")
+	}
+	for _, name := range []string{"PointerFindYA", "PointerFindYB"} {
+		if _, ok := findPType.MethodByName(name); !ok {
+			t.Errorf("Pointer method %s not promoted", name)
+		}
+	}
+
+	findSType := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfFindStructA",
+		Type:      reflect.TypeFor[StructOfFindStructA](),
+		Anonymous: true,
+	}, {
+		Name:      "StructOfFindStructB",
+		Type:      reflect.TypeFor[StructOfFindStructB](),
+		Anonymous: true,
+	}})
+	if _, ok := findSType.MethodByName("StructFindX"); ok {
+		t.Error("StructFindX promoted despite ambiguity")
+	}
+	for _, name := range []string{"StructFindXA", "StructFindXB"} {
+		if _, ok := findSType.MethodByName(name); !ok {
+			t.Errorf("Method %s not promoted", name)
+		}
 	}
 }
 
