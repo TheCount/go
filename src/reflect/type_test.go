@@ -67,6 +67,13 @@ func (b StructOfPromotedBase) A(n int) int   { return b.Value + n }
 func (b StructOfPromotedBase) Z() int        { return b.Value }
 func (b *StructOfPromotedBase) Pointer() int { return b.Value }
 
+func (b StructOfPromotedBase) Variadic(ns ...int) int {
+	for _, n := range ns {
+		b.Value += n
+	}
+	return b.Value
+}
+
 type StructOfPromotedMiddle struct {
 	StructOfPromotedBase
 }
@@ -105,6 +112,21 @@ type StructOfPromotedNotExported struct {
 
 func (ne StructOfPromotedNotExported) notExported(n int) int {
 	return ne.NE + n
+}
+
+type StructOfPromotedVariadicInterface interface {
+	Variadic(...int) int
+}
+
+type StructOfPromotedVariadicImpl struct {
+	Value int
+}
+
+func (v StructOfPromotedVariadicImpl) Variadic(ns ...int) int {
+	for _, n := range ns {
+		v.Value += n
+	}
+	return v.Value
 }
 
 type StructOfPromotedADepthInterface interface {
@@ -246,6 +268,55 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	if got := v.MethodByName("A").Call([]reflect.Value{reflect.ValueOf(3)})[0].Int(); got != 8 {
 		t.Errorf("A(3) = %d, want 8", got)
 	}
+	variadicMethod, ok := typ.MethodByName("Variadic")
+	if !ok {
+		t.Fatal("Variadic method not found")
+	}
+	if got := variadicMethod.Func.Call([]reflect.Value{
+		v, reflect.ValueOf(3), reflect.ValueOf(4),
+	})[0].Int(); got != 12 {
+		t.Errorf("method Func Variadic(3, 4) = %d, want 12", got)
+	}
+	if got := variadicMethod.Func.CallSlice([]reflect.Value{
+		v, reflect.ValueOf([]int{3, 4}),
+	})[0].Int(); got != 12 {
+		t.Errorf("method Func Variadic(3, 4...) = %d, want 12", got)
+	}
+	if got := v.MethodByName("Variadic").Call([]reflect.Value{
+		reflect.ValueOf(3), reflect.ValueOf(4),
+	})[0].Int(); got != 12 {
+		t.Errorf("Variadic(3, 4) = %d, want 12", got)
+	}
+	if got := v.MethodByName("Variadic").CallSlice([]reflect.Value{
+		reflect.ValueOf([]int{3, 4}),
+	})[0].Int(); got != 12 {
+		t.Errorf("Variadic(3, 4...) = %d, want 12", got)
+	}
+	variadic := v.Interface().(interface{ Variadic(...int) int }).Variadic
+	if got := variadic(3, 4); got != 12 {
+		t.Errorf("interface Variadic(3, 4) = %d, want 12", got)
+	}
+	if got := variadic([]int{3, 4}...); got != 12 {
+		t.Errorf("interface Variadic(3, 4...) = %d, want 12", got)
+	}
+	interfaceType := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfPromotedVariadicInterface",
+		Type:      reflect.TypeFor[StructOfPromotedVariadicInterface](),
+		Anonymous: true,
+	}})
+	interfaceValue := reflect.New(interfaceType).Elem()
+	interfaceValue.Field(0).Set(
+		reflect.ValueOf(StructOfPromotedVariadicImpl{Value: 5}))
+	if got := interfaceValue.MethodByName("Variadic").Call([]reflect.Value{
+		reflect.ValueOf(3), reflect.ValueOf(4),
+	})[0].Int(); got != 12 {
+		t.Errorf("embedded interface Variadic(3, 4) = %d, want 12", got)
+	}
+	if got := interfaceValue.MethodByName("Variadic").CallSlice([]reflect.Value{
+		reflect.ValueOf([]int{3, 4}),
+	})[0].Int(); got != 12 {
+		t.Errorf("embedded interface Variadic(3, 4...) = %d, want 12", got)
+	}
 	if _, ok := typ.MethodByName("Pointer"); ok {
 		t.Error("value embedding promoted a pointer-receiver method")
 	}
@@ -295,10 +366,10 @@ func TestStructOfPromotedMethods(t *testing.T) {
 		{Name: "StructOfPromotedOther", Type: reflect.TypeFor[StructOfPromotedOther](), Anonymous: true},
 		{Name: "StructOfPromotedBase", Type: baseType, Anonymous: true},
 	})
-	if got, want := ambiguousType.NumMethod(), 2; got != want {
+	if got, want := ambiguousType.NumMethod(), 3; got != want {
 		t.Fatalf("NumMethod() = %d, want %d", got, want)
 	}
-	for i, want := range []string{"B", "Z"} {
+	for i, want := range []string{"B", "Variadic", "Z"} {
 		if got := ambiguousType.Method(i).Name; got != want {
 			t.Errorf("Method(%d).Name = %q, want %q", i, got, want)
 		}
