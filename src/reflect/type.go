@@ -2666,8 +2666,7 @@ func structOfMethodPC(c *structOfMetCand, receiver Type) unsafe.Pointer {
 	fn := c.makeFunc(receiver)
 	pc, err := thunkContexts.AllocThunk(fn.ptr)
 	if err != nil {
-		// TODO: or return a method PC that panics when called
-		panic("reflect: StructOf: " + err.Error())
+		pc = abi.FuncPCABIInternal(promotedMethStub)
 	}
 	return unsafe.Pointer(pc)
 }
@@ -3186,7 +3185,7 @@ func StructOf(fields []StructField) Type {
 					// for users?
 					tfnPC = resolveReflectText(unsafe.Pointer(
 						// TODO: use dedicated stub
-						abi.FuncPCABIInternal(embeddedIfaceMethStub)))
+						abi.FuncPCABIInternal(notinheapMethStub)))
 				} else {
 					tfnPC = resolveReflectText(structOfMethodPC(m, toType(&typ.Type)))
 				}
@@ -3230,8 +3229,13 @@ func StructOf(fields []StructField) Type {
 	return t
 }
 
-func embeddedIfaceMethStub() {
-	panic("reflect: StructOf does not support methods of embedded interfaces")
+func notinheapMethStub() {
+	panic("reflect: StructOf does not support notinheap type method promotion")
+}
+
+func promotedMethStub() {
+	panic("reflect: StructOf does not support promoted methods on " +
+		runtime.GOARCH + "/" + runtime.GOOS)
 }
 
 // runtimeStructField takes a StructField value passed to StructOf and
