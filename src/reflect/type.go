@@ -22,6 +22,7 @@ import (
 	"internal/runtime/sys"
 	"iter"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"unicode"
@@ -462,6 +463,32 @@ func pkgPath(n abi.Name) string {
 
 func newName(n, tag string, exported, embedded bool) abi.Name {
 	return abi.NewName(n, tag, exported, embedded)
+}
+
+// nameWithPkgPath returns an abi.Name with path as the
+// package path.
+//
+// If path is empty or if n already has a package path,
+// nameWithPkgPath does nothing and returns n.
+func nameWithPkgPath(n abi.Name, path string) abi.Name {
+	if path == "" || pkgPath(n) != "" {
+		return n
+	}
+
+	base := newName(n.Name(), n.Tag(), n.IsExported(), n.IsEmbedded())
+	off := 1
+	nameLen, nameLenLen := base.ReadVarint(off)
+	off += nameLenLen + nameLen
+	if base.HasTag() {
+		tagLen, tagLenLen := base.ReadVarint(off)
+		off += tagLenLen + tagLen
+	}
+	b := make([]byte, off+4)
+	copy(b, unsafe.Slice(base.Bytes, off))
+	b[0] |= 1 << 2 // pkgPath follows
+	pathOff := int32(resolveReflectName(newName(path, "", false, false)))
+	copy(b[off:], (*[4]byte)(unsafe.Pointer(&pathOff))[:])
+	return abi.Name{Bytes: &b[0]}
 }
 
 /*
@@ -2292,12 +2319,374 @@ func isPaddedField(t Type, i int) bool {
 	return field.Offset+field.Type.Size() != t.Size()
 }
 
+// structOfMetCand is a candidate for a promoted method in StructOf.
+type structOfMetCand struct {
+	FieldType *abi.Type
+	FieldIdx  int
+	MethodIdx int
+	PtrOnly   bool
+	Omit      bool // i. e., selector would be invalid
+}
+
+// Name returns the name of this candidate method as an abi.Name.
+func (c *structOfMetCand) Name() abi.Name {
+	ftyp := c.FieldType
+	if c.PtrOnly {
+		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
+	}
+
+	if ftyp.Kind() == abi.Interface {
+		m := (*interfaceType)(unsafe.Pointer(ftyp)).Methods[c.MethodIdx]
+		return nameOffFor(ftyp, m.Name)
+	}
+
+	m := ftyp.Uncommon().Methods()[c.MethodIdx]
+	return nameOffFor(ftyp, m.Name)
+}
+
+func (c *structOfMetCand) PkgPath() string {
+	name := c.Name()
+	if path := pkgPath(name); path != "" {
+		return path
+	}
+
+	ftyp := c.FieldType
+	if c.PtrOnly {
+		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
+	}
+	if ftyp.Kind() == abi.Interface {
+		return (*interfaceType)(unsafe.Pointer(ftyp)).PkgPath.Name()
+	}
+	if uncommon := ftyp.Uncommon(); uncommon != nil {
+		return nameOffFor(ftyp, uncommon.PkgPath).Name()
+	}
+	return ""
+}
+
+func (c *structOfMetCand) Type() *abi.Type {
+	ftyp := c.FieldType
+	if c.PtrOnly {
+		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
+	}
+
+	if ftyp.Kind() == abi.Interface {
+		m := (*interfaceType)(unsafe.Pointer(ftyp)).Methods[c.MethodIdx]
+		return typeOffFor(ftyp, m.Typ)
+	}
+
+	m := ftyp.Uncommon().Methods()[c.MethodIdx]
+	return typeOffFor(ftyp, m.Mtyp)
+}
+
+// Depth returns the depth of this candidate method in its field type.
+// See https://go.dev/ref/spec#Selectors for a definition of depth.
+func (c *structOfMetCand) Depth() int {
+	if !c.Name().IsEmbedded() {
+		return 0
+	}
+
+	type visitKey struct {
+		t       *abi.Type
+		ptrOnly bool
+	}
+	visiting := make(map[visitKey]bool)
+	const maxDepth = int(^uint(0) >> 1)
+
+	var depth func(*abi.Type, bool) int // used recursively
+	depth = func(t *abi.Type, ptrOnly bool) int {
+		if t.Kind() == abi.Pointer {
+			t = t.Elem()
+			ptrOnly = true
+		}
+		if t.Kind() != abi.Struct {
+			return maxDepth
+		}
+		key := visitKey{t, ptrOnly}
+		if visiting[key] {
+			return maxDepth
+		}
+		visiting[key] = true
+		defer delete(visiting, key)
+
+		st := (*structType)(unsafe.Pointer(t))
+		shallowest := maxDepth
+		for _, field := range st.Fields {
+			if !field.Embedded() {
+				continue
+			}
+			ft := field.Typ
+			childPtrOnly := ptrOnly || ft.Kind() == abi.Pointer
+
+			methodName, found := c.find(ft, childPtrOnly)
+			if !found {
+				continue
+			}
+
+			childDepth := 0
+			if methodName.IsEmbedded() {
+				childDepth = depth(ft, childPtrOnly)
+				if childDepth == maxDepth {
+					continue
+				}
+			}
+			if childDepth+1 < shallowest {
+				shallowest = childDepth + 1
+			}
+		}
+		return shallowest
+	}
+
+	d := depth(c.FieldType, c.PtrOnly)
+	if d == maxDepth {
+		return 0
+	}
+	return d
+}
+
+// find attempts to find this candidate in the given
+// embedded field type mt's method set.
+// If ptr is true, the method set of pointer-to-mt is also inspected.
+func (c *structOfMetCand) find(mt *abi.Type, ptr bool) (
+	methodName abi.Name, found bool,
+) {
+	name := c.Name()
+
+	if mt.Kind() == abi.Interface {
+		it := (*interfaceType)(unsafe.Pointer(mt))
+		for _, method := range it.Methods {
+			methodName = nameOffFor(mt, method.Name)
+			if methodName.Name() == name.Name() &&
+				pkgPath(methodName) == pkgPath(name) {
+				return methodName, true
+			}
+		}
+		return methodName, false
+	}
+
+	if u := mt.Uncommon(); u != nil {
+		for _, method := range u.Methods() {
+			methodName = nameOffFor(mt, method.Name)
+			if methodName.Name() == name.Name() &&
+				pkgPath(methodName) == pkgPath(name) {
+				return methodName, true
+			}
+		}
+	}
+
+	if mt.Kind() == abi.Pointer {
+		return methodName, false
+	}
+	if ptr && mt.PtrToThis != 0 {
+		pt := typeOffFor(mt, mt.PtrToThis)
+		if u := pt.Uncommon(); u != nil {
+			for _, method := range u.Methods() {
+				methodName = nameOffFor(pt, method.Name)
+				if methodName.Name() == name.Name() &&
+					pkgPath(methodName) == pkgPath(name) {
+					return methodName, true
+				}
+			}
+		}
+	}
+
+	return methodName, false
+}
+
+// structOfPromotedFieldDepth reports the shallowest depth at which name is
+// present as a field promoted from fields.
+//
+// TODO: instead of cloning the BFS implementation from
+// structType.FieldByNameFunc for our purposes here, factor it out so that
+// both FieldByNameFunc and this function can use it.
+// Specifically, FieldByNameFunc doesn't tell us *why* a field isn't there
+// (doesn't exist at all vs. no unique shallowest-depth instance;
+// in the first case, it's OK to have a method take the name, in the second,
+// it might not be).
+// Also, FieldByNameFunc doesn't take package names
+// (because its behavior for unexported fields is not well-defined,
+// see https://golang.org/issue/4876).
+func structOfPromotedFieldDepth(
+	fields []structField, name, pkg string,
+) (int, bool) {
+	type scan struct {
+		typ *structType
+	}
+
+	for i := range fields {
+		f := &fields[i]
+		if f.Name.Name() == name && pkgPath(f.Name) == pkg {
+			return 0, true
+		}
+	}
+
+	current := []scan{}
+	next := []scan{}
+	nextCount := map[*structType]int{}
+	for i := range fields {
+		f := &fields[i]
+		if !f.Embedded() {
+			continue
+		}
+		ft := f.Typ
+		if ft.Kind() == abi.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() != abi.Struct {
+			continue
+		}
+		t := (*structType)(unsafe.Pointer(ft))
+		nextCount[t]++
+		next = append(next, scan{t})
+	}
+
+	visited := map[*structType]bool{}
+	for depth := 1; len(next) > 0; depth++ {
+		current = next
+		next = nil
+		count := nextCount
+		nextCount = nil
+
+		for _, s := range current {
+			t := s.typ
+			if visited[t] {
+				continue
+			}
+			visited[t] = true
+			for i := range t.Fields {
+				f := &t.Fields[i]
+				if f.Name.Name() == name && pkgPath(f.Name) == pkg {
+					return depth, true
+				}
+			}
+		}
+
+		for _, s := range current {
+			t := s.typ
+			if count[t] > 1 {
+				continue
+			}
+			for i := range t.Fields {
+				f := &t.Fields[i]
+				if !f.Embedded() {
+					continue
+				}
+				ft := f.Typ
+				if ft.Kind() == abi.Pointer {
+					ft = ft.Elem()
+				}
+				if ft.Kind() != abi.Struct {
+					continue
+				}
+				child := (*structType)(unsafe.Pointer(ft))
+				if visited[child] {
+					continue
+				}
+				if nextCount == nil {
+					nextCount = map[*structType]int{}
+				}
+				if nextCount[child] == 0 {
+					next = append(next, scan{child})
+				}
+				nextCount[child]++
+			}
+		}
+	}
+	return 0, false
+}
+
+// asFunc returns this candidate method as a Func value,
+// like Type.Method.Func with the receiver as first arg.
+//
+// TODO: using Type.Method(i).Func directly somehow upsets
+// the ld deadcode test.
+//
+// TODO: what of "Calling this method will force the linker
+// to retain all exported methods in all packages."?
+func (c *structOfMetCand) asFunc() Value {
+	ftyp := c.FieldType
+	if c.PtrOnly {
+		ftyp = typeOffFor(ftyp, ftyp.PtrToThis)
+	}
+	m := ftyp.Uncommon().Methods()[c.MethodIdx]
+	methodType := toType(typeOffFor(ftyp, m.Mtyp))
+
+	in := make([]Type, methodType.NumIn()+1)
+	in[0] = toType(ftyp)
+	for i := 0; i < methodType.NumIn(); i++ {
+		in[i+1] = methodType.In(i)
+	}
+	out := make([]Type, methodType.NumOut())
+	for i := range out {
+		out[i] = methodType.Out(i)
+	}
+	fnType := FuncOf(in, out, methodType.IsVariadic()).(*rtype)
+	fn := funcHandle(uintptr(textOffFor(ftyp, m.Tfn)))
+	return Value{&fnType.t, unsafe.Pointer(&fn), flag(Func)}
+}
+
+// makeFunc creates a wrapper around this method candidate
+// adapted to the given receiver type.
+//
+// TODO: wrapping function is not marked as wrapper.
+func (c *structOfMetCand) makeFunc(receiver Type) Value {
+	methodType := toType(c.Type())
+	in := make([]Type, methodType.NumIn()+1)
+	in[0] = receiver
+	for i := 0; i < methodType.NumIn(); i++ {
+		in[i+1] = methodType.In(i)
+	}
+	out := make([]Type, methodType.NumOut())
+	for i := range out {
+		out[i] = methodType.Out(i)
+	}
+
+	fnType := FuncOf(in, out, methodType.IsVariadic())
+	return MakeFunc(fnType, func(args []Value) []Value {
+		recv := args[0]
+		if recv.Kind() == Pointer {
+			recv = recv.Elem()
+		}
+		field := recv.Field(c.FieldIdx)
+		if c.PtrOnly {
+			field = field.Addr()
+		}
+		if c.FieldType.Kind() == abi.Interface {
+			// NOTE: makeMethodValue is safe to call for unexported interface
+			// methods (but not for unexported non-interface methods).
+			method := makeMethodValue(field, c.MethodIdx)
+			if methodType.IsVariadic() {
+				return method.CallSlice(args[1:])
+			}
+			return method.Call(args[1:])
+		}
+
+		callArgs := make([]Value, 0, len(args))
+		callArgs = append(callArgs, field)
+		callArgs = append(callArgs, args[1:]...)
+		if methodType.IsVariadic() {
+			return c.asFunc().CallSlice(callArgs)
+		}
+		return c.asFunc().Call(callArgs)
+	})
+}
+
+func structOfMethodPC(c *structOfMetCand, receiver Type) unsafe.Pointer {
+	fn := c.makeFunc(receiver)
+	pc, err := thunkContexts.AllocThunk(fn.ptr)
+	if err != nil {
+		pc = abi.FuncPCABIInternal(promotedMethStub)
+	}
+	return unsafe.Pointer(pc)
+}
+
 // StructOf returns the struct type containing fields.
 // The Offset and Index fields are ignored and computed as they would be
 // by the compiler.
 //
-// StructOf currently does not support promoted methods of embedded fields
-// and panics if passed unexported StructFields.
+// StructOf panics if passed unexported StructFields.
+// Promoted methods of embedded fields are only supported on some arch/os
+// combinations. Calling a promoted method on an unsupported combination will
+// panic.
 func StructOf(fields []StructField) Type {
 	var (
 		hash       = fnv1(0, []byte("struct {")...)
@@ -2306,8 +2695,10 @@ func StructOf(fields []StructField) Type {
 		comparable = true
 		notInHeap  = false
 		methods    []abi.Method
+		pmethods   []abi.Method
 
 		fs   = make([]structField, len(fields))
+		ms   []structOfMetCand
 		repr = make([]byte, 0, 64)
 		fset = map[string]struct{}{} // fields' names
 	)
@@ -2346,7 +2737,7 @@ func StructOf(fields []StructField) Type {
 			repr = append(repr, (" " + name)...)
 		} else {
 			// Embedded field
-			if f.Typ.Kind() == abi.Pointer {
+			if ft.Kind() == abi.Pointer {
 				// Embedded ** and *interface{} are illegal
 				elem := ft.Elem()
 				if k := elem.Kind(); k == abi.Pointer || k == abi.Interface {
@@ -2354,87 +2745,51 @@ func StructOf(fields []StructField) Type {
 				}
 			}
 
-			switch Kind(f.Typ.Kind()) {
-			case Interface:
+			switch ft.Kind() {
+			case abi.Interface:
 				ift := (*interfaceType)(unsafe.Pointer(ft))
-				for _, m := range ift.Methods {
-					if pkgPath(ift.nameOff(m.Name)) != "" {
-						// TODO(sbinet).  Issue 15924.
-						panic("reflect: embedded interface with unexported method(s) not implemented")
-					}
-
-					fnStub := resolveReflectText(unsafe.Pointer(abi.FuncPCABIInternal(embeddedIfaceMethStub)))
-					methods = append(methods, abi.Method{
-						Name: resolveReflectName(ift.nameOff(m.Name)),
-						Mtyp: resolveReflectType(ift.typeOff(m.Typ)),
-						Ifn:  fnStub,
-						Tfn:  fnStub,
+				for j := range ift.Methods {
+					ms = append(ms, structOfMetCand{
+						FieldType: f.Typ,
+						FieldIdx:  i,
+						MethodIdx: j,
 					})
 				}
-			case Pointer:
+
+			case abi.Pointer:
 				ptr := (*ptrType)(unsafe.Pointer(ft))
 				if unt := ptr.Uncommon(); unt != nil {
-					if i > 0 && unt.Mcount > 0 {
-						// Issue 15924.
-						panic("reflect: embedded type with methods not implemented if type is not first field")
-					}
-					if len(fields) > 1 {
-						panic("reflect: embedded type with methods not implemented if there is more than one field")
-					}
-					for _, m := range unt.Methods() {
-						mname := nameOffFor(ft, m.Name)
-						if pkgPath(mname) != "" {
-							// TODO(sbinet).
-							// Issue 15924.
-							panic("reflect: embedded interface with unexported method(s) not implemented")
-						}
-						methods = append(methods, abi.Method{
-							Name: resolveReflectName(mname),
-							Mtyp: resolveReflectType(typeOffFor(ft, m.Mtyp)),
-							Ifn:  resolveReflectText(textOffFor(ft, m.Ifn)),
-							Tfn:  resolveReflectText(textOffFor(ft, m.Tfn)),
+					for j := range unt.Methods() {
+						ms = append(ms, structOfMetCand{
+							FieldType: f.Typ,
+							FieldIdx:  i,
+							MethodIdx: j,
 						})
 					}
 				}
-				if unt := ptr.Elem.Uncommon(); unt != nil {
-					for _, m := range unt.Methods() {
-						mname := nameOffFor(ft, m.Name)
-						if pkgPath(mname) != "" {
-							// TODO(sbinet)
-							// Issue 15924.
-							panic("reflect: embedded interface with unexported method(s) not implemented")
-						}
-						methods = append(methods, abi.Method{
-							Name: resolveReflectName(mname),
-							Mtyp: resolveReflectType(typeOffFor(ptr.Elem, m.Mtyp)),
-							Ifn:  resolveReflectText(textOffFor(ptr.Elem, m.Ifn)),
-							Tfn:  resolveReflectText(textOffFor(ptr.Elem, m.Tfn)),
-						})
-					}
-				}
+
 			default:
 				if unt := ft.Uncommon(); unt != nil {
-					if i > 0 && unt.Mcount > 0 {
-						// Issue 15924.
-						panic("reflect: embedded type with methods not implemented if type is not first field")
-					}
-					if len(fields) > 1 && ft.IsDirectIface() {
-						panic("reflect: embedded type with methods not implemented for non-pointer type")
-					}
-					for _, m := range unt.Methods() {
-						mname := nameOffFor(ft, m.Name)
-						if pkgPath(mname) != "" {
-							// TODO(sbinet)
-							// Issue 15924.
-							panic("reflect: embedded interface with unexported method(s) not implemented")
-						}
-						methods = append(methods, abi.Method{
-							Name: resolveReflectName(mname),
-							Mtyp: resolveReflectType(typeOffFor(ft, m.Mtyp)),
-							Ifn:  resolveReflectText(textOffFor(ft, m.Ifn)),
-							Tfn:  resolveReflectText(textOffFor(ft, m.Tfn)),
+					for j := range unt.Methods() {
+						ms = append(ms, structOfMetCand{
+							FieldType: f.Typ,
+							FieldIdx:  i,
+							MethodIdx: j,
 						})
+					}
+				}
 
+				if ft.PtrToThis != 0 {
+					pft := typeOffFor(ft, ft.PtrToThis)
+					if unt := pft.Uncommon(); unt != nil {
+						for j := range unt.Methods() {
+							ms = append(ms, structOfMetCand{
+								FieldType: f.Typ,
+								FieldIdx:  i,
+								MethodIdx: j,
+								PtrOnly:   true,
+							})
+						}
 					}
 				}
 			}
@@ -2489,8 +2844,144 @@ func StructOf(fields []StructField) Type {
 		}
 	}
 
+	if len(ms) > 0 {
+		// Sort candidate methods as the compiler would.
+		// See types.CompareSym in the compiler.
+		slices.SortFunc(ms, func(x, y structOfMetCand) int {
+			xn, yn := x.Name(), y.Name()
+			xe, ye := xn.IsExported(), yn.IsExported()
+			xpp, ypp := x.PkgPath(), y.PkgPath()
+
+			switch {
+			case xe && !ye:
+				return -1
+			case !xe && ye:
+				return +1
+			case xn.Name() < yn.Name():
+				return -1
+			case xn.Name() > yn.Name():
+				return +1
+			case xpp < ypp && !xe:
+				return -1
+			case xpp > ypp && !xe:
+				return +1
+			case x.PtrOnly == y.PtrOnly:
+				// Conflict; will be sorted out below.
+				return 0
+			case x.PtrOnly:
+				return -1
+			default:
+				return +1
+			}
+		})
+
+		// Omit conflicting methods.
+		for i := 0; i < len(ms); {
+			name := ms[i].Name()
+			if _, ok := fset[name.Name()]; ok {
+				// Conflict with field name.
+				ms[i].Omit = true
+				i++
+				continue
+			}
+			fieldPkg := ms[i].PkgPath()
+			if name.IsExported() {
+				fieldPkg = ""
+			}
+			if depth, ok := structOfPromotedFieldDepth(fs, name.Name(), fieldPkg); ok && depth <= ms[i].Depth()+1 {
+				// Conflict with promoted field name.
+				ms[i].Omit = true
+				i++
+				continue
+			}
+
+			mPkgPath := ms[i].PkgPath()
+			j := slices.IndexFunc(ms[i+1:], func(other structOfMetCand) bool {
+				oname := other.Name()
+				if oname.Name() != name.Name() {
+					return true
+				}
+				oPkgPath := other.PkgPath()
+				if oPkgPath != mPkgPath {
+					return true
+				}
+
+				return false
+			})
+			if j == -1 {
+				j = len(ms[i+1:])
+			}
+			if j == 0 {
+				i++
+				continue
+			}
+			j += i + 1
+
+			// ms[i:j] sequence of potentially conflicting candidates
+			if !ms[j-1].PtrOnly {
+				for ms[i].PtrOnly {
+					ms[i].Omit = true
+					i++
+				}
+				if j == i+1 {
+					i++
+					continue
+				}
+			}
+
+			var (
+				winner     = -1
+				shallowest = 1 << 30
+			)
+			for ; i < j; i++ { // TODO: convert to BFS later
+				depth := ms[i].Depth()
+				switch {
+				case depth > shallowest:
+					ms[i].Omit = true
+				case depth == shallowest:
+					ms[i].Omit = true
+					if winner != -1 {
+						ms[winner].Omit = true
+						winner = -1
+					}
+				default: // depth < shallowest
+					shallowest = depth
+					if winner != -1 {
+						ms[winner].Omit = true
+					}
+					winner = i
+				}
+			}
+		}
+
+		for i := range ms {
+			m := &ms[i]
+			if m.Omit {
+				continue
+			}
+
+			name := m.Name()
+			if m.Type() == nil {
+				m.Omit = true
+				continue
+			}
+			if !name.IsExported() {
+				name = nameWithPkgPath(name, m.PkgPath())
+			}
+			method := abi.Method{
+				Name: resolveReflectName(name),
+				Mtyp: resolveReflectType(m.Type()),
+			}
+			if !m.PtrOnly {
+				methods = append(methods, method)
+			}
+			pmethods = append(pmethods, method)
+		}
+	}
+
 	var typ *structType
 	var ut *uncommonType
+	var methodTable []abi.Method
 
 	if len(methods) == 0 {
 		t := new(structTypeUncommon)
@@ -2511,17 +3002,51 @@ func StructOf(fields []StructField) Type {
 		typ = (*structType)(tt.Elem().Field(0).Addr().UnsafePointer())
 		ut = (*uncommonType)(tt.Elem().Field(1).Addr().UnsafePointer())
 
-		copy(tt.Elem().Field(2).Slice(0, len(methods)).Interface().([]abi.Method), methods)
+		methodTable = tt.Elem().Field(2).Slice(0, len(methods)).Interface().([]abi.Method)
+		copy(methodTable, methods)
 	}
-	// TODO(sbinet): Once we allow embedding multiple types,
-	// methods will need to be sorted like the compiler does.
-	// TODO(sbinet): Once we allow non-exported methods, we will
-	// need to compute xcount as the number of exported methods.
 	ut.Mcount = uint16(len(methods))
-	ut.Xcount = ut.Mcount
+	xcount, _ := slices.BinarySearchFunc(methods, struct{}{},
+		func(method abi.Method, _ struct{}) int {
+			name := nameOffFor(&typ.Type, method.Name)
+			if name.IsExported() {
+				return -1
+			} else {
+				return 1
+			}
+		})
+	// TODO: could compute xcount while building methods
+	ut.Xcount = uint16(xcount)
 	ut.Moff = uint32(unsafe.Sizeof(uncommonType{}))
 	if notInHeap {
 		ut.Flags |= abi.UFlagNotInHeap
+	}
+
+	var ptyp *ptrType
+	var put *uncommonType
+	var pmethodTable []abi.Method
+	if len(pmethods) > 0 {
+		tt := New(StructOf([]StructField{
+			{Name: "P", Type: TypeOf(ptrType{})},
+			{Name: "U", Type: TypeOf(uncommonType{})},
+			{Name: "M", Type: ArrayOf(len(pmethods), TypeOf(pmethods[0]))},
+		}))
+		ptyp = (*ptrType)(tt.Elem().Field(0).Addr().UnsafePointer())
+		put = (*uncommonType)(tt.Elem().Field(1).Addr().UnsafePointer())
+		pmethodTable = tt.Elem().Field(2).Slice(0, len(pmethods)).Interface().([]abi.Method)
+		copy(pmethodTable, pmethods)
+		put.Mcount = uint16(len(pmethods))
+		xcount, _ := slices.BinarySearchFunc(pmethods, struct{}{},
+			func(method abi.Method, _ struct{}) int {
+				name := nameOffFor(&ptyp.Type, method.Name)
+				if name.IsExported() {
+					return -1
+				} else {
+					return 1
+				}
+			})
+		put.Xcount = uint16(xcount)
+		put.Moff = uint32(unsafe.Sizeof(uncommonType{}))
 	}
 
 	if len(fs) > 0 {
@@ -2557,34 +3082,28 @@ func StructOf(fields []StructField) Type {
 		}
 	}
 
-	// Not in cache, lock and retry.
-	structLookupCache.Lock()
-	defer structLookupCache.Unlock()
-	if ts, ok := structLookupCache.m.Load(hash); ok {
-		for _, st := range ts.([]Type) {
-			t := st.common()
-			if haveIdenticalUnderlyingType(&typ.Type, t, true) {
-				return toType(t)
-			}
-		}
-	}
-
-	addToCache := func(t Type) Type {
-		var ts []Type
-		if ti, ok := structLookupCache.m.Load(hash); ok {
-			ts = ti.([]Type)
-		}
-		structLookupCache.m.Store(hash, append(ts, t))
-		return t
-	}
-
 	// Look in known types.
 	for _, t := range typesByString(str) {
 		if haveIdenticalUnderlyingType(&typ.Type, t, true) {
 			// even if 't' wasn't a structType with methods, we should be ok
 			// as the 'u uncommonType' field won't be accessed except when
 			// tflag&abi.TFlagUncommon is set.
-			return addToCache(toType(t))
+			structLookupCache.Lock()
+			defer structLookupCache.Unlock()
+			if ts, ok := structLookupCache.m.Load(hash); ok {
+				for _, st := range ts.([]Type) {
+					if haveIdenticalUnderlyingType(&typ.Type, st.common(), true) {
+						return st
+					}
+				}
+			}
+			var ts []Type
+			if ti, ok := structLookupCache.m.Load(hash); ok {
+				ts = ti.([]Type)
+			}
+			known := toType(t)
+			structLookupCache.m.Store(hash, append(ts, known))
+			return known
 		}
 	}
 
@@ -2643,11 +3162,87 @@ func StructOf(fields []StructField) Type {
 		typ.TFlag &^= abi.TFlagDirectIface
 	}
 
-	return addToCache(toType(&typ.Type))
+	if ptyp != nil {
+		var iptr any = (*unsafe.Pointer)(nil)
+		prototype := *(**ptrType)(unsafe.Pointer(&iptr))
+		*ptyp = *prototype
+		ptyp.Str = resolveReflectName(newName("*"+str, "", false, false))
+		ptyp.Hash = fnv1(hash, '*')
+		ptyp.Elem = &typ.Type
+		ptyp.PtrToThis = 0
+		ptyp.TFlag |= abi.TFlagUncommon
+
+		mi, pi := 0, 0
+		for i := range ms {
+			m := &ms[i]
+			if m.Omit {
+				continue
+			}
+			ptrPC := resolveReflectText(structOfMethodPC(m, toType(&ptyp.Type)))
+			pmethods[pi].Ifn = ptrPC
+			pmethods[pi].Tfn = ptrPC
+			pi++
+
+			if !m.PtrOnly {
+				var tfnPC abi.TextOff
+				if notInHeap {
+					// TODO: can't seem to use MakeFunc (via structOfMethodPC)
+					// here because it allocates stuff on the heap.
+					// Need to find a workaround or document this deficiency.
+					// Since sys.NotInHeap is internal, maybe this case never applies
+					// for users?
+					tfnPC = resolveReflectText(unsafe.Pointer(
+						abi.FuncPCABIInternal(notinheapMethStub)))
+				} else {
+					tfnPC = resolveReflectText(structOfMethodPC(m, toType(&typ.Type)))
+				}
+				methods[mi].Tfn = tfnPC
+				if typ.IsDirectIface() {
+					methods[mi].Ifn = tfnPC
+				} else {
+					methods[mi].Ifn = ptrPC
+				}
+				mi++
+			}
+		}
+		copy(pmethodTable, pmethods)
+		if len(methods) > 0 {
+			copy(methodTable, methods)
+		}
+	}
+
+	// Publish both types while holding the cache lock so PointerTo cannot
+	// observe a pointer type without its method set.
+	structLookupCache.Lock()
+	defer structLookupCache.Unlock()
+	if ts, ok := structLookupCache.m.Load(hash); ok {
+		for _, st := range ts.([]Type) {
+			t := st.common()
+			if haveIdenticalUnderlyingType(&typ.Type, t, true) {
+				return toType(t)
+			}
+		}
+	}
+
+	if ptyp != nil {
+		ptrMap.Store(toRType(&typ.Type), ptyp)
+	}
+	var ts []Type
+	if ti, ok := structLookupCache.m.Load(hash); ok {
+		ts = ti.([]Type)
+	}
+	t := toType(&typ.Type)
+	structLookupCache.m.Store(hash, append(ts, t))
+	return t
 }
 
-func embeddedIfaceMethStub() {
-	panic("reflect: StructOf does not support methods of embedded interfaces")
+func notinheapMethStub() {
+	panic("reflect: StructOf does not support notinheap type method promotion")
+}
+
+func promotedMethStub() {
+	panic("reflect: StructOf does not support promoted methods on " +
+		runtime.GOARCH + "/" + runtime.GOOS)
 }
 
 // runtimeStructField takes a StructField value passed to StructOf and
