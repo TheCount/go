@@ -77,3 +77,53 @@ TEXT ·methodValueCall(SB),(NOSPLIT|WRAPPER),$312
 	LEAQ	LOCAL_REGARGS(SP), R12
 	CALL	runtime·unspillArgs(SB)
 	RET
+
+// lookupContext is entered from the short code thunks managed by
+// thunkContexts. Its task is to restore the context pointer passed
+// to thunkContextMap.AllocThunk to the context register DX.
+//
+// lookupContext is unusual in various respects:
+// * On entry, SP is skewed (0 (mod 16) instead of 8 (mod 16)).
+//   This is because the thunk code doesn't set up a stack frame,
+//   but instead issues a call to ·lookupContext immediately.
+// * lookupContext doesn't return normally; instead, once the context
+//   register has been restored and SP has been fixed,
+//   it hands control over to the context with a JMP.
+// * lookupContext doesn't have a stack map, nor does it set up a
+//   stack frame. It also doesn't know its args.
+//   As a result, we can only use DX, R12, and R13
+//   (see https://go.dev/src/cmd/compile/abi-internal#amd64-architecture).
+//
+// The runtime protects lookupContext from asynchronous GC pauses,
+// and until we hand over to the context, it is our responsibility
+// not to cause any synchronous ones.
+TEXT ·lookupContext(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	NO_LOCAL_POINTERS
+	// NO_LOCAL_POINTERS is exactly as truthful as a NO_LOCAL_POINTERS
+	// in the restored context (typically makeFuncStub, so a lie).
+	// Note that the extra stack word at (SP), the context key,
+	// is not a pointer in the GC sense as it points into the thunk.
+
+	MOVQ ·thunkContexts+thunkContextMap_contextMappingsBase(SB), R12
+	// R12 = &contextMappings[0], load counterpart to the store in
+	// thunkContextMap.allocNewThunkMapping.
+	// At this point, the context mappings pointer may have become
+	// invisible to the GC, so one more reason not to trigger a cycle.
+	POPQ DX // DX = thunkAddr + fuzz, also fixes stack
+	SUBQ $contextMapping__size, R12
+	PCALIGN $16
+linearSearch:
+	MOVQ DX, R13 // R13 = thunkAddr + fuzz
+	ADDQ $contextMapping__size, R12 // R12 = &contextMappings[i]
+	SUBQ contextMapping_PCThunkBase(R12), R13
+	JB linearSearch
+	// thunkAddr >= PCThunkBase
+	CMPQ R13, $const_thunkMappingBytes
+	JAE linearSearch
+	// 0 <= thunkAddr - PCThunkBase < thunkMappingBytes
+contextLookup:
+	MOVQ contextMapping_Contexts(R12), R12 // R12 = contextMappings[i].Contexts
+	SHRQ $const_contextThunkSizeLog2, R13 // R13 = thunk number in this mapping
+	MOVQ (R12)(R13*8), DX // DX = Contexts[thunk number]
+	MOVQ (DX), R13
+	JMP R13 // TODO: could use JMP (DX) instead but that fails spectre mitigations

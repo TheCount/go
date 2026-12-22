@@ -77,3 +77,6 @@ TEXT ·methodValueCall(SB),(NOSPLIT|WRAPPER),$432
 	ADDV	$LOCAL_REGARGS, R3, R25 // unspillArgs using R25
 	JAL	runtime·unspillArgs(SB)
 	RET
+
+TEXT ·lookupContext(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	RET // TODO
