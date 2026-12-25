@@ -6030,24 +6030,6 @@ func TestStructOfWithInterface(t *testing.T) {
 				Type:      table.typ,
 			})
 
-			// We currently do not correctly implement methods
-			// for embedded fields other than the first.
-			// Therefore, for now, we expect those methods
-			// to not exist.  See issues 15924 and 20824.
-			// When those issues are fixed, this test of panic
-			// should be removed.
-			if j == 1 && table.impl {
-				func() {
-					defer func() {
-						if err := recover(); err == nil {
-							t.Errorf("test-%d-%d did not panic", i, j)
-						}
-					}()
-					_ = StructOf(fields)
-				}()
-				continue
-			}
-
 			rt := StructOf(fields)
 			rv := New(rt).Elem()
 			rv.Field(j).Set(table.val)
@@ -6105,9 +6087,7 @@ func TestStructOfWithInterface(t *testing.T) {
 		rv.Interface().(IfaceSet).Set(want)
 	})
 
-	// The behavior is different if there is a second field,
-	// since now an interface value holds a pointer to the struct
-	// rather than just holding a copy of the struct.
+	// Check promoted methods when the struct has multiple fields.
 	fields = []StructField{
 		{
 			Name:      "SettableStruct",
@@ -6120,11 +6100,10 @@ func TestStructOfWithInterface(t *testing.T) {
 			Type:      StructOf(nil),
 		},
 	}
-	// With the current implementation this is expected to panic.
-	// Ideally it should work and we should be able to see a panic
-	// if we call the Set method.
+	rt = StructOf(fields)
+	rv = New(rt).Elem()
 	shouldPanic("", func() {
-		StructOf(fields)
+		rv.Addr().Interface().(IfaceSet).Set(want)
 	})
 
 	// Embed a field that can be stored directly in an interface,
@@ -6141,12 +6120,13 @@ func TestStructOfWithInterface(t *testing.T) {
 			Type:      StructOf(nil),
 		},
 	}
-	// With the current implementation this is expected to panic.
-	// Ideally it should work and we should be able to call the
-	// Set and Get methods.
-	shouldPanic("", func() {
-		StructOf(fields)
-	})
+	rt = StructOf(fields)
+	rv = New(rt).Elem()
+	rv.Field(0).Field(0).Set(ValueOf(new(int)))
+	rv.Addr().Interface().(IfaceSet).Set(want)
+	if got := rv.Field(0).Field(0).Elem().Int(); got != want {
+		t.Errorf("SettablePointer.Set() = %d, want %d", got, want)
+	}
 }
 
 func TestStructOfTooManyFields(t *testing.T) {

@@ -47,6 +47,8 @@ func LayoutOf(t Type) TypeLayout {
 
 var CallGC = &callGC
 
+const NumContextsPerMapping = numContextsPerMapping
+
 // FuncLayout calls funcLayout and returns a subset of the results for testing.
 //
 // Bitmaps like stack, gc, inReg, and outReg are expanded such that each bit
