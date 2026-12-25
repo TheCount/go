@@ -7,6 +7,7 @@ package reflect_test
 import (
 	"reflect"
 	"runtime"
+	"strconv"
 	"testing"
 )
 
@@ -527,6 +528,49 @@ func TestStructOfPromotedMethods(t *testing.T) {
 	for _, name := range []string{"StructFindXA", "StructFindXB"} {
 		if _, ok := findSType.MethodByName(name); !ok {
 			t.Errorf("Method %s not promoted", name)
+		}
+	}
+}
+
+func TestStructOfPromotedMethodsMultipleMappings(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks are currently supported only on " +
+			"linux/amd64")
+	}
+
+	fields := []reflect.StructField{
+		{
+			Name: "Extra",
+			Type: reflect.TypeFor[int](),
+		},
+		{
+			Name:      "StructOfPromotedExported",
+			Type:      reflect.TypeFor[StructOfPromotedExported](),
+			Anonymous: true,
+		},
+	}
+	// Distinct types prevent StructOf's cache from reusing thunks. Allocate
+	// more than one mapping can hold so lookupContext must search past it.
+	values := make([]reflect.Value, reflect.NumContextsPerMapping+1)
+	for i := range values {
+		fields[0].Tag = reflect.StructTag(strconv.Itoa(i))
+		typ := reflect.StructOf(fields)
+		v := reflect.New(typ).Elem()
+		v.Field(1).Set(reflect.ValueOf(StructOfPromotedExported{E: i}))
+		values[i] = v
+	}
+
+	for i, v := range values {
+		got := v.Interface().(interface{ Exported(int) int }).Exported(42)
+		if got != i+42 {
+			t.Fatalf("type %d: interface Exported(42) = %d, want %d",
+				i, got, i+42)
+		}
+		got2 := v.Type().Method(0).Func.Call(
+			[]reflect.Value{v, reflect.ValueOf(42)})[0].Int()
+		if got2 != int64(i+42) {
+			t.Fatalf("type %d: method Func Exported(42) = %d, want %d",
+				i, got2, i+42)
 		}
 	}
 }
