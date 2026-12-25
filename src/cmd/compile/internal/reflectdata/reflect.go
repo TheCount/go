@@ -51,6 +51,7 @@ type typeSig struct {
 	tsym  *obj.LSym
 	type_ *types.Type
 	mtype *types.Type
+	embed uint8
 }
 
 func commonSize() int { return int(rttype.Type.Size()) } // Sizeof(runtime._type{})
@@ -117,6 +118,7 @@ func methods(t *types.Type) []*typeSig {
 			tsym:  methodWrapper(t, f, false),
 			type_: typecheck.NewMethodType(f.Type, t),
 			mtype: typecheck.NewMethodType(f.Type, nil),
+			embed: f.Embedded,
 		}
 		if f.Nointerface() {
 			// In the case of a nointerface method on an instantiated
@@ -231,7 +233,7 @@ func dnameData(s *obj.LSym, ot int, name, tag string, pkg *types.Pkg, exported, 
 	var tagLen [binary.MaxVarintLen64]byte
 	tagLenLen := binary.PutUvarint(tagLen[:], uint64(len(tag)))
 
-	// Encode name and tag. See reflect/type.go for details.
+	// Encode name and tag. See internal/abi/type.go for details.
 	var bits byte
 	l := 1 + nameLenLen + len(name)
 	if exported {
@@ -363,7 +365,7 @@ func dextratype(lsym *obj.LSym, off int64, t *types.Type, dataAdd int) {
 		if !exported && a.name.Pkg != typePkg(t) {
 			pkg = a.name.Pkg
 		}
-		nsym := dname(a.name.Name, "", pkg, exported, false)
+		nsym := dname(a.name.Name, "", pkg, exported, a.embed != 0)
 
 		e := array.Elem(i)
 		e.Field("Name").WriteSymPtrOff(nsym, false)
