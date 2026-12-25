@@ -643,7 +643,8 @@ type StructType struct {
 //	1<<0 the name is exported
 //	1<<1 tag data follows the name
 //	1<<2 pkgPath nameOff follows the name and tag
-//	1<<3 the name is of an embedded (a.k.a. anonymous) field
+//	1<<3 the name is of an embedded (a.k.a. anonymous) field,
+//	     or of an embedded (a.k.a. promoted) method.
 //
 // Following that, there is a varint-encoded length of the name,
 // followed by the name itself.
@@ -688,7 +689,8 @@ func (n Name) HasTag() bool {
 	return (*n.Bytes)&(1<<1) != 0
 }
 
-// IsEmbedded returns true iff n is embedded (an anonymous field).
+// IsEmbedded returns true iff n is embedded (an anonymous field,
+// or a promoted method).
 func (n Name) IsEmbedded() bool {
 	return (*n.Bytes)&(1<<3) != 0
 }
