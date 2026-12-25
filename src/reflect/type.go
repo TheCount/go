@@ -2670,13 +2670,13 @@ func (c *structOfMetCand) makeFunc(receiver Type) Value {
 	})
 }
 
-func structOfMethodPC(c *structOfMetCand, receiver Type) unsafe.Pointer {
+func (c *structOfMetCand) structOfMethodPC(receiver Type) uintptr {
 	fn := c.makeFunc(receiver)
 	pc, err := thunkContexts.AllocThunk(fn.ptr)
 	if err != nil {
 		pc = abi.FuncPCABIInternal(promotedMethStub)
 	}
-	return unsafe.Pointer(pc)
+	return pc
 }
 
 // StructOf returns the struct type containing fields.
@@ -3178,7 +3178,8 @@ func StructOf(fields []StructField) Type {
 			if m.Omit {
 				continue
 			}
-			ptrPC := resolveReflectText(structOfMethodPC(m, toType(&ptyp.Type)))
+			ptrPC := resolveReflectText(
+				unsafe.Pointer(m.structOfMethodPC(toType(&ptyp.Type))))
 			pmethods[pi].Ifn = ptrPC
 			pmethods[pi].Tfn = ptrPC
 			pi++
@@ -3194,7 +3195,8 @@ func StructOf(fields []StructField) Type {
 					tfnPC = resolveReflectText(unsafe.Pointer(
 						abi.FuncPCABIInternal(notinheapMethStub)))
 				} else {
-					tfnPC = resolveReflectText(structOfMethodPC(m, toType(&typ.Type)))
+					tfnPC = resolveReflectText(
+						unsafe.Pointer(m.structOfMethodPC(toType(&typ.Type))))
 				}
 				methods[mi].Tfn = tfnPC
 				if typ.IsDirectIface() {
