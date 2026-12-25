@@ -511,16 +511,23 @@ func newAbiDesc(t *funcType, rcvr *abi.Type) abiDesc {
 //
 // TODO(go.dev/issue/83549): Support SIMD values in reflect calls.
 func checkNoSIMD(t *funcType) {
+	if funcContainsSIMD(t) {
+		panicSIMD(t)
+	}
+}
+
+func funcContainsSIMD(t *funcType) bool {
 	for _, arg := range t.InSlice() {
 		if containsSIMD(arg) {
-			panicSIMD(t)
+			return true
 		}
 	}
 	for _, res := range t.OutSlice() {
 		if containsSIMD(res) {
-			panicSIMD(t)
+			return true
 		}
 	}
+	return false
 }
 
 // checkInOutAllocatable panics if any parameter or result of t has a
