@@ -40,3 +40,6 @@ TEXT ·methodValueCall(SB),(NOSPLIT|WRAPPER),$40
 	MOVV	R0, 32(R29)
 	JAL	·callMethod(SB)
 	RET
+
+TEXT ·lookupContext(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	RET // TODO

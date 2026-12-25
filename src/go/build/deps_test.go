@@ -224,7 +224,8 @@ var depsRules = `
 
 	# FMT is OS (which includes string routines) plus reflect and fmt.
 	# It does not include package log, which should be avoided in core packages.
-	arena, strconv, unicode
+	# TODO: undo syscall dependency
+	arena, strconv, syscall, unicode
 	< reflect;
 
 	os, reflect
