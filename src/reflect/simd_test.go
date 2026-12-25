@@ -39,6 +39,41 @@ func simdInStruct(s simdStruct) int { return *s.P + int(s.V.Elem(0)) }
 
 type myInt32x4 archsimd.Int32x4
 
+type structOfSIMDMethodArg interface {
+	A()
+	Z(archsimd.Int32x4)
+}
+
+type structOfSIMDReceiverMethod interface {
+	A()
+}
+
+func TestStructOfSIMDMethodDoesNotAllocateThunks(t *testing.T) {
+	if !simdRegABI {
+		t.Skip("SIMD arguments are passed in memory")
+	}
+	for _, fields := range [][]StructField{
+		{{Name: "StructOfSIMDMethodArg", Type: TypeFor[structOfSIMDMethodArg](), Anonymous: true}},
+		{
+			{Name: "StructOfSIMDReceiverMethod", Type: TypeFor[structOfSIMDReceiverMethod](), Anonymous: true},
+			{Name: "V", Type: TypeFor[archsimd.Int32x4]()},
+		},
+	} {
+		before := StructOfThunkCount()
+		func() {
+			defer func() {
+				if got, ok := recover().(string); !ok || !strings.Contains(got, "SIMD") {
+					t.Errorf("panic = %v, want SIMD panic", got)
+				}
+				if got := StructOfThunkCount() - before; got != 0 {
+					t.Errorf("allocated %d thunks before panicking, want 0", got)
+				}
+			}()
+			StructOf(fields)
+		}()
+	}
+}
+
 //go:noinline
 func simdDefined(x myInt32x4) myInt32x4 { return x }
 
