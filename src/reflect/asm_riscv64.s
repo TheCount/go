@@ -74,3 +74,6 @@ TEXT ·methodValueCall(SB),(NOSPLIT|WRAPPER),$432
 	ADD	$LOCAL_REGARGS, SP, X25 // unspillArgs using X25
 	CALL	runtime·unspillArgs(SB)
 	RET
+
+TEXT ·lookupContext(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	RET // TODO

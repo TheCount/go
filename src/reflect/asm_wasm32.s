@@ -51,3 +51,6 @@ TEXT ·methodValueCall(SB),(NOSPLIT|WRAPPER),$24
 
 	CALL ·callMethod(SB)
 	RET
+
+TEXT ·lookupContext(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	RET // TODO
