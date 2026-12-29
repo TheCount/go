@@ -60,6 +60,230 @@ func TestStructOfEmbeddedIfaceMethodCall(t *testing.T) {
 	}
 }
 
+type StructOfCompactInterface interface {
+	A(int) int
+	Mix(
+		int, int, int, int, int, int, int, int, float64, float64, *int, [2]int,
+	) (int, *int, float64)
+	Variadic(...int) int
+}
+
+type structOfCompactValue struct {
+	base int
+	pad  int
+}
+
+func (v structOfCompactValue) A(n int) int {
+	if n < 0 {
+		panic("compact method panic")
+	}
+	return v.base + n
+}
+
+func structOfCompactGrow(n int) {
+	var buf [1024]byte
+	if n > 0 {
+		structOfCompactGrow(n - 1)
+	}
+	runtime.KeepAlive(&buf)
+}
+
+func (v structOfCompactValue) Mix(
+	a, b, c, d, e, f, g, h int, x, y float64, p *int, pair [2]int,
+) (int, *int, float64) {
+	structOfCompactGrow(32)
+	runtime.GC()
+	return v.base + a + b + c + d + e + f + g + h + int(x+y) +
+		*p + pair[0] + pair[1], p, x + y
+}
+
+func (v structOfCompactValue) Variadic(ns ...int) int {
+	sum := v.base
+	for _, n := range ns {
+		sum += n
+	}
+	return sum
+}
+
+type structOfCompactNilValue struct{}
+
+type structOfCompactPrivate interface {
+	hidden()
+}
+
+func (*structOfCompactNilValue) hidden() {}
+
+func (v *structOfCompactNilValue) CacheMethod() int {
+	if v == nil {
+		return 99
+	}
+	return 42
+}
+
+func TestStructOfInterfacePointerDispatch(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks require linux/amd64")
+	}
+	for _, padding := range []int{0, 8, 32} {
+		fields := []reflect.StructField{{
+			Name:      "StructOfCompactInterface",
+			Type:      reflect.TypeFor[StructOfCompactInterface](),
+			Anonymous: true,
+		}}
+		if padding != 0 {
+			fields = append([]reflect.StructField{{
+				Name: "Padding",
+				Type: reflect.ArrayOf(padding, reflect.TypeFor[byte]()),
+			}}, fields...)
+		}
+		typ := reflect.StructOf(fields)
+		ptyp := reflect.PointerTo(typ)
+		pcs := map[uintptr]bool{}
+		for i := range ptyp.NumMethod() {
+			pc := ptyp.Method(i).Func.Pointer()
+			if pcs[pc] {
+				t.Fatal("different method indices reused a thunk")
+			}
+			pcs[pc] = true
+		}
+		for _, direct := range []bool{false, true} {
+			t.Run(strconv.Itoa(padding)+"/direct="+strconv.FormatBool(direct),
+				func(t *testing.T) {
+					v := reflect.New(typ)
+					value := structOfCompactValue{base: 10}
+					var impl StructOfCompactInterface = value
+					if direct {
+						impl = &value
+					}
+					v.Elem().Field(len(fields) - 1).Set(reflect.ValueOf(impl))
+					x := v.Interface().(StructOfCompactInterface)
+					if got := x.A(2); got != 12 {
+						t.Fatalf("A(2) = %d, want 12", got)
+					}
+					if got := x.Variadic(2, 3); got != 15 {
+						t.Fatalf("Variadic(2, 3) = %d, want 15", got)
+					}
+					p := new(int)
+					*p = 11
+					pair := [2]int{12, 13}
+					got, ptr, f := x.Mix(1, 2, 3, 4, 5, 6, 7, 8, 1.25, 2.75, p, pair)
+					if got != 86 || ptr != p || f != 4 {
+						t.Fatalf("Mix = (%d, %p, %g), want (86, %p, 4)", got, ptr, f, p)
+					}
+					args := []reflect.Value{}
+					for i := 1; i <= 8; i++ {
+						args = append(args, reflect.ValueOf(i))
+					}
+					args = append(args,
+						reflect.ValueOf(1.25), reflect.ValueOf(2.75),
+						reflect.ValueOf(p), reflect.ValueOf(pair))
+					results := v.MethodByName("Mix").Call(args)
+					if results[0].Int() != 86 ||
+						results[1].Interface() != p ||
+						results[2].Float() != 4 {
+						t.Fatalf("reflected Mix = %v", results)
+					}
+					m, _ := ptyp.MethodByName("Mix")
+					results = m.Func.Call(append([]reflect.Value{v}, args...))
+					if results[0].Int() != 86 ||
+						results[1].Interface() != p ||
+						results[2].Float() != 4 {
+						t.Fatalf("Type.Method.Func Mix = %v", results)
+					}
+					func() {
+						defer func() {
+							if got := recover(); got != "compact method panic" {
+								t.Errorf("method panic = %v", got)
+							}
+						}()
+						x.A(-1)
+					}()
+				})
+		}
+	}
+}
+
+func TestStructOfInterfacePointerNil(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks require linux/amd64")
+	}
+	typ := reflect.StructOf([]reflect.StructField{
+		{
+			Name: "Padding",
+			Type: reflect.TypeFor[int](),
+		}, {
+			Name:      "StructOfCacheMethod",
+			Type:      reflect.TypeFor[structOfCacheMethod](),
+			Anonymous: true,
+		},
+	})
+	v := reflect.New(typ)
+	for _, nilPointer := range []bool{false, true} {
+		t.Run(strconv.FormatBool(nilPointer), func(t *testing.T) {
+			x := v.Interface().(structOfCacheMethod)
+			if nilPointer {
+				x = reflect.Zero(
+					reflect.PointerTo(typ)).Interface().(structOfCacheMethod)
+			}
+			defer func() {
+				got := recover()
+				if nilPointer {
+					err, ok := got.(*reflect.ValueError)
+					if !ok ||
+						err.Method != "reflect.Value.Field" ||
+						err.Kind != reflect.Invalid {
+						t.Errorf("nil receiver panic = %v", got)
+					}
+				} else if got != "reflect: call of method on nil interface value" {
+					t.Errorf("nil interface panic = %v", got)
+				}
+			}()
+			x.CacheMethod()
+		})
+	}
+	v.Elem().Field(1).Set(reflect.ValueOf((*structOfCompactNilValue)(nil)))
+	if got := v.Interface().(structOfCacheMethod).CacheMethod(); got != 99 {
+		t.Fatalf("typed nil method = %d, want 99", got)
+	}
+	t.Run("unexported", func(t *testing.T) {
+		typ := reflect.StructOf([]reflect.StructField{{
+			Name:      "Private",
+			Type:      reflect.TypeFor[structOfCompactPrivate](),
+			Anonymous: true,
+		}})
+		v := reflect.New(typ)
+		v.Elem().Field(0).Set(reflect.ValueOf(new(structOfCompactNilValue)))
+		v.Interface().(structOfCompactPrivate).hidden()
+	})
+}
+
+func TestStructOfInterfacePointerSharedSignatures(t *testing.T) {
+	if runtime.GOOS != "linux" || runtime.GOARCH != "amd64" {
+		t.Skip("StructOf method thunks require linux/amd64")
+	}
+	a := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfCompactInterface",
+		Type:      reflect.TypeFor[StructOfCompactInterface](),
+		Anonymous: true,
+	}})
+	b := reflect.StructOf([]reflect.StructField{{
+		Name:      "StructOfCacheMethod",
+		Type:      reflect.TypeFor[structOfCacheMethod](),
+		Anonymous: true,
+	}})
+	if reflect.PointerTo(a).Method(0).Func.Pointer() !=
+		reflect.PointerTo(b).Method(0).Func.Pointer() {
+		t.Fatal("identical offset/index did not share a thunk across signatures")
+	}
+	va, vb := reflect.New(a), reflect.New(b)
+	va.Elem().Field(0).Set(reflect.ValueOf(structOfCompactValue{base: 10}))
+	vb.Elem().Field(0).Set(reflect.ValueOf(structOfCacheValue(42)))
+	if va.Interface().(StructOfCompactInterface).A(2) != 12 ||
+		vb.Interface().(structOfCacheMethod).CacheMethod() != 42 {
+		t.Fatal("shared thunk called the wrong method")
+	}
+}
+
 type StructOfPromotedBase struct {
 	Value int
 }
