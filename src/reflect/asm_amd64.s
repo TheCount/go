@@ -127,3 +127,28 @@ contextLookup:
 	MOVQ (R12)(R13*8), DX // DX = Contexts[thunk number]
 	MOVQ (DX), R13
 	JMP R13 // TODO: could use JMP (DX) instead but that fails spectre mitigations
+
+// structOfIfaceMethodCall handles calls to methods promoted from
+// interface fields on StructOf-generated pointer types.
+// It simply adds the interface field offset to the pointer receiver
+// and loads the method and its receiver.
+// All other arguments and the caller's frame remain unchanged.
+TEXT ·structOfIfaceMethodCall(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	NO_LOCAL_POINTERS
+	TESTQ AX, AX
+	JE nilReceiver
+	MOVL const_structOfIfaceMethodFieldOffset(DX), R12
+	ADDQ AX, R12
+	MOVQ nonEmptyInterface_itab(R12), R13
+	TESTQ R13, R13
+	JE nilInterface
+	MOVQ nonEmptyInterface_word(R12), AX
+	MOVL const_structOfIfaceMethodMethodIdx(DX), DX
+	MOVQ const_structOfIfaceMethodFunOffset(R13)(DX*8), R13
+	JMP R13
+	// TODO: could also provoke faults like the compiler does
+	// in its wrapper methods. But this gives reflect-related panic messages.
+nilReceiver:
+	JMP ·structOfIfaceMethodNilReceiver(SB)
+nilInterface:
+	JMP ·structOfIfaceMethodNilInterface(SB)

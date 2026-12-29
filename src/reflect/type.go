@@ -2687,6 +2687,9 @@ func (c *structOfMetCand) makeFunc(receiver Type) Value {
 }
 
 func (c *structOfMetCand) structOfMethodPC(receiver Type) uintptr {
+	if pc, ok := c.interfaceMethodPC(receiver); ok {
+		return pc
+	}
 	fn := c.makeFunc(receiver)
 	pc, err := thunkContexts.AllocThunk(fn.ptr)
 	if err != nil {
