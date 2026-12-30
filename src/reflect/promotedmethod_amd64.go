@@ -40,7 +40,13 @@ var structOfIfaceMethods struct {
 // is possible for the given receiver and method candidate.
 // If so, it returns the program counter to the dispatch thunk.
 func (c *structOfMetCand) interfaceMethodPC(receiver Type) (uintptr, bool) {
-	if receiver.Kind() != Pointer || c.FieldType.Kind() != abi.Interface {
+	if c.FieldType.Kind() != abi.Interface {
+		return 0, false
+	}
+	if receiver.Kind() == Struct {
+		return c.valueInterfaceMethodPC(receiver)
+	}
+	if receiver.Kind() != Pointer {
 		return 0, false
 	}
 	st := (*structType)(unsafe.Pointer(receiver.Elem().common()))

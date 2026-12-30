@@ -80,7 +80,7 @@ func TestStructOfConcurrentMethodCache(t *testing.T) {
 		},
 	}
 	const n = 64
-	// Warm the shared pointer thunk using a distinct struct type.
+	// Warm both shared thunks using a distinct struct type.
 	warm := append([]StructField(nil), fields...)
 	warm[0].Tag += "warm"
 	StructOf(warm)
@@ -96,8 +96,8 @@ func TestStructOfConcurrentMethodCache(t *testing.T) {
 	}
 	close(start)
 	wg.Wait()
-	if got := StructOfThunkCount() - before; got != 1 {
-		t.Fatalf("allocated %d thunks, want 1 value-receiver thunk", got)
+	if got := StructOfThunkCount() - before; got != 0 {
+		t.Fatalf("allocated %d thunks, want 0", got)
 	}
 	for _, typ := range results {
 		if typ != results[0] {
@@ -114,8 +114,8 @@ func TestStructOfConcurrentMethodCache(t *testing.T) {
 			t.Fatal("cached StructOf call returned a different type")
 		}
 	}
-	if got := StructOfThunkCount() - before; got != 1 {
-		t.Fatalf("repeated calls allocated %d thunks, want 1", got)
+	if got := StructOfThunkCount() - before; got != 0 {
+		t.Fatalf("repeated calls allocated %d thunks, want 0", got)
 	}
 }
 
@@ -151,9 +151,8 @@ func TestStructOfInterfacePointerReuse(t *testing.T) {
 			t.Fatalf("pointer thunk = %#x, want shared %#x", got, pc)
 		}
 	}
-	if got := StructOfThunkCount() - before; got != n+1 {
-		t.Fatalf("allocated %d thunks, want %d value thunks and 1 pointer thunk",
-			got, n)
+	if got := StructOfThunkCount() - before; got != 2 {
+		t.Fatalf("allocated %d thunks, want 1 shared value thunk and 1 pointer thunk", got)
 	}
 	if got := PointerTo(StructOf(fields)).Method(0).Func.Pointer(); got != pc {
 		t.Fatal("warm cache did not reuse pointer thunk")

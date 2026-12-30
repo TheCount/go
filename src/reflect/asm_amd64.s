@@ -152,3 +152,46 @@ nilReceiver:
 	JMP ·structOfIfaceMethodNilReceiver(SB)
 nilInterface:
 	JMP ·structOfIfaceMethodNilInterface(SB)
+
+// An interface-only value receiver uses AX/BX. Removing the itab shifts
+// integer arguments left one register; eligible stack slots do not move.
+TEXT ·structOfIfaceValueTail(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	NO_LOCAL_POINTERS
+	TESTQ AX, AX
+	JE valueNilInterface
+	MOVL const_structOfIfaceMethodMethodIdx(DX), R12
+	MOVQ const_structOfIfaceMethodFunOffset(AX)(R12*8), R13
+	MOVQ BX, AX
+	MOVQ CX, BX
+	MOVQ DI, CX
+	MOVQ SI, DI
+	MOVQ R8, SI
+	MOVQ R9, R8
+	MOVQ R10, R9
+	MOVQ R11, R10
+	JMP R13
+valueNilInterface:
+	JMP ·structOfIfaceMethodNilInterface(SB)
+
+// Match makeFuncStub's runtime-recognized dynamic argument map and locals.
+TEXT ·structOfIfaceValueCall(SB),(NOSPLIT|WRAPPER),$312
+	NO_LOCAL_POINTERS
+	LEAQ LOCAL_REGARGS(SP), R12
+	CALL runtime·spillArgs(SB)
+	MOVQ DX, 24(SP)
+	MOVQ DX, 0(SP)
+	MOVQ R12, 8(SP)
+	CALL ·moveMakeFuncArgPtrs(SB)
+	MOVQ 24(SP), DX
+	MOVQ DX, 0(SP)
+	LEAQ argframe+0(FP), CX
+	MOVQ CX, 8(SP)
+	MOVB $0, LOCAL_RETVALID(SP)
+	LEAQ LOCAL_RETVALID(SP), AX
+	MOVQ AX, 16(SP)
+	LEAQ LOCAL_REGARGS(SP), AX
+	MOVQ AX, 24(SP)
+	CALL ·callStructOfIfaceValue(SB)
+	LEAQ LOCAL_REGARGS(SP), R12
+	CALL runtime·unspillArgs(SB)
+	RET

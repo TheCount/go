@@ -60,8 +60,8 @@ type stkframe struct {
 	argp uintptr // pointer to function arguments
 }
 
-// reflectMethodValue is a partial duplicate of reflect.makeFuncImpl
-// and reflect.methodValue.
+// reflectMethodValue is a partial duplicate of reflect.makeFuncImpl,
+// reflect.methodValue, and reflect.structOfIfaceValueCtx.
 type reflectMethodValue struct {
 	fn     uintptr
 	stack  *bitvector // ptrmap for both args and results
@@ -99,8 +99,8 @@ func (frame *stkframe) argMapInternal() (argMap bitvector, hasReflectStackObj bo
 	}
 	// Extract argument bitmaps for reflect stubs from the calls they made to reflect.
 	switch funcname(f) {
-	case "reflect.makeFuncStub", "reflect.methodValueCall":
-		// These take a *reflect.methodValue as their
+	case "reflect.makeFuncStub", "reflect.methodValueCall", "reflect.structOfIfaceValueCall":
+		// These take a context with a reflect.makeFuncCtxt prefix as their
 		// context register and immediately save it to 0(SP).
 		// Get the methodValue from 0(SP).
 		arg0 := frame.sp + sys.MinFrameSize
@@ -237,7 +237,8 @@ func (frame *stkframe) getStackMap(debug bool) (locals, args bitvector, objs []s
 	// stack objects.
 	if (GOARCH == "amd64" || GOARCH == "arm64" || GOARCH == "loong64" || GOARCH == "ppc64" || GOARCH == "ppc64le" || GOARCH == "riscv64" || GOARCH == "s390x") &&
 		unsafe.Sizeof(abi.RegArgs{}) > 0 && isReflect {
-		// For reflect.makeFuncStub and reflect.methodValueCall,
+		// For reflect.makeFuncStub, reflect.methodValueCall, and
+		// reflect.structOfIfaceValueCall,
 		// we need to fake the stack object record.
 		// These frames contain an internal/abi.RegArgs at a hard-coded offset.
 		// This offset matches the assembly code on amd64 and arm64.

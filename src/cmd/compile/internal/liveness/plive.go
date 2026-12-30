@@ -1000,14 +1000,14 @@ func (lv *Liveness) enableClobber() {
 		return
 	}
 	if lv.f.Name == "wbBufFlush" ||
-		((lv.f.Name == "callReflect" || lv.f.Name == "callMethod") && lv.fn.ABIWrapper()) {
+		((lv.f.Name == "callReflect" || lv.f.Name == "callMethod" || lv.f.Name == "callStructOfIfaceValue") && lv.fn.ABIWrapper()) {
 		// runtime.wbBufFlush must not modify its arguments. See the comments
 		// in runtime/mwbbuf.go:wbBufFlush.
 		//
-		// reflect.callReflect and reflect.callMethod are called from special
-		// functions makeFuncStub and methodValueCall. The runtime expects
+		// The reflect helpers are called from special functions makeFuncStub,
+		// methodValueCall, and structOfIfaceValueCall. The runtime expects
 		// that it can find the first argument (ctxt) at 0(SP) in makeFuncStub
-		// and methodValueCall's frame (see runtime/traceback.go:getArgInfo).
+		// each stub's frame (see runtime/stkframe.go:argMapInternal).
 		// Normally callReflect and callMethod already do not modify the
 		// argument, and keep it alive. But the compiler-generated ABI wrappers
 		// don't do that. Special case the wrappers to not clobber its arguments.

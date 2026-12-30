@@ -57,7 +57,8 @@ func setupTextLSym(f *Func, flag int) {
 	// Clumsy but important.
 	// For functions that could be on the path of invoking a deferred
 	// function that can recover (runtime.reflectcall, reflect.callReflect,
-	// and reflect.callMethod), we want the panic+recover special handling.
+	// reflect.callMethod, and reflect.callStructOfIfaceValue), we want the
+	// panic+recover special handling.
 	// See test/recover.go for test cases and src/reflect/value.go
 	// for the actual functions being considered.
 	//
@@ -69,7 +70,7 @@ func setupTextLSym(f *Func, flag int) {
 		flag |= obj.WRAPPER
 	} else if base.Ctxt.Pkgpath == "reflect" {
 		switch fnname {
-		case "callReflect", "callMethod":
+		case "callReflect", "callMethod", "callStructOfIfaceValue":
 			flag |= obj.WRAPPER
 		}
 	}
