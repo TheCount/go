@@ -71,21 +71,26 @@ func TestStructOfInterfaceValueDispatch(t *testing.T) {
 				pcs[pc] = true
 			}
 			kind := "bridge"
-			if rt == reflect.TypeFor[structOfValueTailReceiver]() {
+			if rt == reflect.TypeFor[structOfValueTailReceiver]() ||
+				rt == reflect.TypeFor[structOfValueStackReceiver]() {
 				kind = "tail"
 			}
-			if got := reflect.StructOfValueDispatchKind(a.Func.Pointer()); got != kind {
-				t.Fatalf("A dispatch = %q, want %q", got, kind)
+			gotStr := reflect.StructOfValueDispatchKind(a.Func.Pointer())
+			if gotStr != kind {
+				t.Fatalf("A dispatch = %q, want %q", gotStr, kind)
 			}
-			if got := a.Func.Call([]reflect.Value{v, reflect.ValueOf(2)})[0].Int(); got != 12 {
+			got := a.Func.Call([]reflect.Value{v, reflect.ValueOf(2)})[0].Int()
+			if got != 12 {
 				t.Fatalf("value A = %d, want 12", got)
 			}
-			if got := v.Interface().(StructOfCompactInterface).A(2); got != 12 {
+			got = int64(v.Interface().(StructOfCompactInterface).A(2))
+			if got != 12 {
 				t.Fatalf("interface A = %d, want 12", got)
 			}
 			mix, _ := typ.MethodByName("Mix")
-			if got := reflect.StructOfValueDispatchKind(mix.Func.Pointer()); got != "bridge" {
-				t.Fatalf("Mix dispatch = %q, want bridge", got)
+			gotStr = reflect.StructOfValueDispatchKind(mix.Func.Pointer())
+			if gotStr != "bridge" {
+				t.Fatalf("Mix dispatch = %q, want bridge", gotStr)
 			}
 			p := new(int)
 			*p = 11
@@ -93,13 +98,17 @@ func TestStructOfInterfaceValueDispatch(t *testing.T) {
 			for i := 1; i <= 8; i++ {
 				args = append(args, reflect.ValueOf(i))
 			}
-			args = append(args, reflect.ValueOf(1.25), reflect.ValueOf(2.75), reflect.ValueOf(p), reflect.ValueOf([2]int{12, 13}))
+			args = append(args, reflect.ValueOf(1.25), reflect.ValueOf(2.75),
+				reflect.ValueOf(p), reflect.ValueOf([2]int{12, 13}))
 			results := mix.Func.Call(args)
-			if results[0].Int() != 86 || results[1].Interface() != p || results[2].Float() != 4 {
+			if results[0].Int() != 86 || results[1].Interface() != p ||
+				results[2].Float() != 4 {
 				t.Fatalf("value Mix = %v", results)
 			}
 			variadic, _ := typ.MethodByName("Variadic")
-			if got := variadic.Func.CallSlice([]reflect.Value{v, reflect.ValueOf([]int{2, 3})})[0].Int(); got != 15 {
+			got = variadic.Func.CallSlice([]reflect.Value{v,
+				reflect.ValueOf([]int{2, 3})})[0].Int()
+			if got != 15 {
 				t.Fatalf("value Variadic = %d, want 15", got)
 			}
 			func() {
@@ -125,15 +134,19 @@ type StructOfValueAccess interface {
 
 type structOfValueAccessImpl int
 
-func (v structOfValueAccessImpl) Exported(n int) int    { return int(v) + n }
-func (v structOfValueAccessImpl) notExported(n int) int { return int(v) + n + 100 }
+func (v structOfValueAccessImpl) Exported(n int) int { return int(v) + n }
+func (v structOfValueAccessImpl) notExported(n int) int {
+	return int(v) + n + 100
+}
 
 func TestStructOfInterfaceValueUnexported(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("StructOf method thunks require linux/amd64")
 	}
 	typ := reflect.StructOf([]reflect.StructField{{
-		Name: "StructOfValueAccess", Type: reflect.TypeFor[StructOfValueAccess](), Anonymous: true,
+		Name:      "StructOfValueAccess",
+		Type:      reflect.TypeFor[StructOfValueAccess](),
+		Anonymous: true,
 	}})
 	v := reflect.New(typ)
 	v.Elem().Field(0).Set(reflect.ValueOf(structOfValueAccessImpl(100)))
@@ -147,7 +160,8 @@ func TestStructOfInterfaceValueUnexported(t *testing.T) {
 			t.Fatalf("ordinary exported method = %d, want 142", got)
 		}
 		shouldPanic("unexported method", func() {
-			reflect.ValueOf(&x).Elem().MethodByName("notExported").Call([]reflect.Value{reflect.ValueOf(43)})
+			reflect.ValueOf(&x).Elem().MethodByName("notExported").Call(
+				[]reflect.Value{reflect.ValueOf(43)})
 		})
 	}
 }
@@ -157,8 +171,14 @@ func TestStructOfInterfaceValueTypedNil(t *testing.T) {
 		t.Skip("StructOf method thunks require linux/amd64")
 	}
 	typ := reflect.StructOf([]reflect.StructField{
-		{Name: "Padding", Type: reflect.TypeFor[[2]int]()},
-		{Name: "StructOfCacheMethod", Type: reflect.TypeFor[structOfCacheMethod](), Anonymous: true},
+		{
+			Name: "Padding",
+			Type: reflect.TypeFor[[2]int](),
+		}, {
+			Name:      "StructOfCacheMethod",
+			Type:      reflect.TypeFor[structOfCacheMethod](),
+			Anonymous: true,
+		},
 	})
 	v := reflect.New(typ).Elem()
 	v.Field(1).Set(reflect.ValueOf((*structOfCompactNilValue)(nil)))
@@ -184,10 +204,11 @@ func BenchmarkStructOfInterfaceValueCall(b *testing.B) {
 				b.Fatal("incorrect result")
 			}
 		}
-		context, moves, key := reflect.StructOfValueDispatchFootprint(m.Func.Pointer())
+		context, moves, key := reflect.StructOfValueDispatchFootprint(
+			m.Func.Pointer())
 		b.ReportMetric(float64(context+moves+key), "context+B")
 	})
-	b.Run("bridge", func(b *testing.B) {
+	b.Run("stack-tail", func(b *testing.B) {
 		typ := structOfValueType(reflect.TypeFor[structOfValueStackReceiver]())
 		m, _ := typ.MethodByName("A")
 		fn := structOfValueFunction[func(structOfValueStackReceiver, int) int](m)
@@ -198,18 +219,22 @@ func BenchmarkStructOfInterfaceValueCall(b *testing.B) {
 				b.Fatal("incorrect result")
 			}
 		}
-		context, moves, key := reflect.StructOfValueDispatchFootprint(m.Func.Pointer())
+		context, moves, key := reflect.StructOfValueDispatchFootprint(
+			m.Func.Pointer())
 		b.ReportMetric(float64(context+moves+key), "context+B")
 	})
 }
 
 type StructOfValueABI interface {
-	Echo([3]*int, float32, complex64, struct{ _ [0]uint64 }) ([10]*int, float32, complex64)
+	Echo([3]*int, float32, complex64,
+		struct{ _ [0]uint64 }) ([10]*int, float32, complex64)
 }
 
 type structOfValueABIImpl struct{}
 
-func (structOfValueABIImpl) Echo(p [3]*int, f float32, c complex64, _ struct{ _ [0]uint64 }) ([10]*int, float32, complex64) {
+func (structOfValueABIImpl) Echo(
+	p [3]*int, f float32, c complex64, _ struct{ _ [0]uint64 },
+) ([10]*int, float32, complex64) {
 	structOfCompactGrow(32)
 	runtime.GC()
 	return [10]*int{p[0], p[1], p[2]}, f, c
@@ -226,10 +251,15 @@ func TestStructOfInterfaceValueStackResults(t *testing.T) {
 				padding = reflect.TypeFor[[2]int]()
 			}
 			fields := []reflect.StructField{{
-				Name: "StructOfValueABI", Type: reflect.TypeFor[StructOfValueABI](), Anonymous: true,
+				Name:      "StructOfValueABI",
+				Type:      reflect.TypeFor[StructOfValueABI](),
+				Anonymous: true,
 			}}
 			if kind != "tail" {
-				fields = append([]reflect.StructField{{Name: "Padding", Type: padding}}, fields...)
+				fields = append([]reflect.StructField{{
+					Name: "Padding",
+					Type: padding,
+				}}, fields...)
 			}
 			typ := reflect.StructOf(fields)
 			v := reflect.New(typ).Elem()
@@ -239,15 +269,19 @@ func TestStructOfInterfaceValueStackResults(t *testing.T) {
 			if kind == "tail" {
 				wantKind = "tail"
 			}
-			if got := reflect.StructOfValueDispatchKind(m.Func.Pointer()); got != wantKind {
-				t.Fatalf("dispatch = %q, want %q", got, wantKind)
+			gotStr := reflect.StructOfValueDispatchKind(m.Func.Pointer())
+			if gotStr != wantKind {
+				t.Fatalf("dispatch = %q, want %q", gotStr, wantKind)
 			}
 			p := [3]*int{new(int), new(int), new(int)}
-			args := []reflect.Value{v, reflect.ValueOf(p), reflect.ValueOf(float32(1.25)),
-				reflect.ValueOf(complex64(2 + 3i)), reflect.ValueOf(struct{ _ [0]uint64 }{})}
+			args := []reflect.Value{v, reflect.ValueOf(p),
+				reflect.ValueOf(float32(1.25)),
+				reflect.ValueOf(complex64(2 + 3i)),
+				reflect.ValueOf(struct{ _ [0]uint64 }{})}
 			out := m.Func.Call(args)
 			want := [10]*int{p[0], p[1], p[2]}
-			if out[0].Interface() != want || out[1].Float() != 1.25 || out[2].Complex() != 2+3i {
+			if out[0].Interface() != want || out[1].Float() != 1.25 ||
+				out[2].Complex() != 2+3i {
 				t.Fatalf("Echo = %v", out)
 			}
 		})
@@ -289,11 +323,14 @@ func TestStructOfInterfaceValueTailReuse(t *testing.T) {
 		t.Skip("StructOf method thunks require linux/amd64")
 	}
 	fields := []reflect.StructField{{
-		Name: "StructOfCompactInterface", Type: reflect.TypeFor[StructOfCompactInterface](), Anonymous: true,
+		Name:      "StructOfCompactInterface",
+		Type:      reflect.TypeFor[StructOfCompactInterface](),
+		Anonymous: true,
 	}}
 	var pc uintptr
 	for i := range 3 {
-		fields[0].Tag = reflect.StructTag(strconv.FormatUint(structOfCacheTestID.Add(1), 10))
+		fields[0].Tag = reflect.StructTag(strconv.FormatUint(
+			structOfCacheTestID.Add(1), 10))
 		m, _ := reflect.StructOf(fields).MethodByName("A")
 		if i == 0 {
 			pc = m.Func.Pointer()
