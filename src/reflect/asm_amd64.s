@@ -153,24 +153,99 @@ nilReceiver:
 nilInterface:
 	JMP ·structOfIfaceMethodNilInterface(SB)
 
-// An interface-only value receiver uses AX/BX. Removing the itab shifts
-// integer arguments left one register; eligible stack slots do not move.
-TEXT ·structOfIfaceValueTail(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+// VALUE_SHIFTr drops the first r-1 receiver words from the argument registers
+// (except AX, which will hold the interface data as new receiver),
+// to prepare for a method call on an embedded interface.
+// Stack is not touched (this is the case if there are at most
+// 9-r parameter words beyond the receiver,
+// plus in some additional cases that don't require moving things on the stack).
+#define VALUE_SHIFT2 MOVQ CX, BX; MOVQ DI, CX; MOVQ SI, DI; MOVQ R8, SI; \
+	MOVQ R9, R8; MOVQ R10, R9; MOVQ R11, R10
+#define VALUE_SHIFT3 MOVQ DI, BX; MOVQ SI, CX; MOVQ R8, DI; MOVQ R9, SI; \
+	MOVQ R10, R8; MOVQ R11, R9
+#define VALUE_SHIFT4 MOVQ SI, BX; MOVQ R8, CX; MOVQ R9, DI; MOVQ R10, SI; \
+	MOVQ R11, R8
+#define VALUE_SHIFT5 MOVQ R8, BX; MOVQ R9, CX; MOVQ R10, DI; MOVQ R11, SI
+#define VALUE_SHIFT6 MOVQ R9, BX; MOVQ R10, CX; MOVQ R11, DI
+#define VALUE_SHIFT7 MOVQ R10, BX; MOVQ R11, CX
+#define VALUE_SHIFT8 MOVQ R11, BX
+#define VALUE_SHIFT9
+
+#define VALUE_TAIL(NAME, ITAB, DATA, SHIFT) \
+TEXT NAME(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0; \
+	NO_LOCAL_POINTERS; \
+	MOVQ ITAB, R13; \
+	TESTQ R13, R13; \
+	JE nilInterface; \
+	MOVQ DATA, R12; \
+	MOVL const_structOfIfaceMethodMethodIdx(DX), DX; \
+	MOVQ const_structOfIfaceMethodFunOffset(R13)(DX*8), R13; \
+	SHIFT; \
+	MOVQ R12, AX; \
+	JMP R13; \
+nilInterface: \
+	JMP ·structOfIfaceMethodNilInterface(SB)
+
+VALUE_TAIL(·structOfIfaceValueTail2_0, AX, BX, VALUE_SHIFT2)
+VALUE_TAIL(·structOfIfaceValueTail3_0, AX, BX, VALUE_SHIFT3)
+VALUE_TAIL(·structOfIfaceValueTail3_1, BX, CX, VALUE_SHIFT3)
+VALUE_TAIL(·structOfIfaceValueTail4_0, AX, BX, VALUE_SHIFT4)
+VALUE_TAIL(·structOfIfaceValueTail4_1, BX, CX, VALUE_SHIFT4)
+VALUE_TAIL(·structOfIfaceValueTail4_2, CX, DI, VALUE_SHIFT4)
+VALUE_TAIL(·structOfIfaceValueTail5_0, AX, BX, VALUE_SHIFT5)
+VALUE_TAIL(·structOfIfaceValueTail5_1, BX, CX, VALUE_SHIFT5)
+VALUE_TAIL(·structOfIfaceValueTail5_2, CX, DI, VALUE_SHIFT5)
+VALUE_TAIL(·structOfIfaceValueTail5_3, DI, SI, VALUE_SHIFT5)
+VALUE_TAIL(·structOfIfaceValueTail6_0, AX, BX, VALUE_SHIFT6)
+VALUE_TAIL(·structOfIfaceValueTail6_1, BX, CX, VALUE_SHIFT6)
+VALUE_TAIL(·structOfIfaceValueTail6_2, CX, DI, VALUE_SHIFT6)
+VALUE_TAIL(·structOfIfaceValueTail6_3, DI, SI, VALUE_SHIFT6)
+VALUE_TAIL(·structOfIfaceValueTail6_4, SI, R8, VALUE_SHIFT6)
+VALUE_TAIL(·structOfIfaceValueTail7_0, AX, BX, VALUE_SHIFT7)
+VALUE_TAIL(·structOfIfaceValueTail7_1, BX, CX, VALUE_SHIFT7)
+VALUE_TAIL(·structOfIfaceValueTail7_2, CX, DI, VALUE_SHIFT7)
+VALUE_TAIL(·structOfIfaceValueTail7_3, DI, SI, VALUE_SHIFT7)
+VALUE_TAIL(·structOfIfaceValueTail7_4, SI, R8, VALUE_SHIFT7)
+VALUE_TAIL(·structOfIfaceValueTail7_5, R8, R9, VALUE_SHIFT7)
+VALUE_TAIL(·structOfIfaceValueTail8_0, AX, BX, VALUE_SHIFT8)
+VALUE_TAIL(·structOfIfaceValueTail8_1, BX, CX, VALUE_SHIFT8)
+VALUE_TAIL(·structOfIfaceValueTail8_2, CX, DI, VALUE_SHIFT8)
+VALUE_TAIL(·structOfIfaceValueTail8_3, DI, SI, VALUE_SHIFT8)
+VALUE_TAIL(·structOfIfaceValueTail8_4, SI, R8, VALUE_SHIFT8)
+VALUE_TAIL(·structOfIfaceValueTail8_5, R8, R9, VALUE_SHIFT8)
+VALUE_TAIL(·structOfIfaceValueTail8_6, R9, R10, VALUE_SHIFT8)
+VALUE_TAIL(·structOfIfaceValueTail9_0, AX, BX, VALUE_SHIFT9)
+VALUE_TAIL(·structOfIfaceValueTail9_1, BX, CX, VALUE_SHIFT9)
+VALUE_TAIL(·structOfIfaceValueTail9_2, CX, DI, VALUE_SHIFT9)
+VALUE_TAIL(·structOfIfaceValueTail9_3, DI, SI, VALUE_SHIFT9)
+VALUE_TAIL(·structOfIfaceValueTail9_4, SI, R8, VALUE_SHIFT9)
+VALUE_TAIL(·structOfIfaceValueTail9_5, R8, R9, VALUE_SHIFT9)
+VALUE_TAIL(·structOfIfaceValueTail9_6, R9, R10, VALUE_SHIFT9)
+VALUE_TAIL(·structOfIfaceValueTail9_7, R10, R11, VALUE_SHIFT9)
+
+// Only the receiver occupies incoming stack argument space. The selected
+// target needs no stack arguments/results, and its spill area fits.
+TEXT ·structOfIfaceValueStackTail(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
 	NO_LOCAL_POINTERS
-	TESTQ AX, AX
-	JE valueNilInterface
-	MOVL const_structOfIfaceMethodMethodIdx(DX), R12
-	MOVQ const_structOfIfaceMethodFunOffset(AX)(R12*8), R13
-	MOVQ BX, AX
-	MOVQ CX, BX
-	MOVQ DI, CX
-	MOVQ SI, DI
-	MOVQ R8, SI
-	MOVQ R9, R8
-	MOVQ R10, R9
-	MOVQ R11, R10
+	MOVL const_structOfIfaceMethodFieldOffset(DX), R12
+	LEAQ 8(SP)(R12*1), R12
+	MOVQ nonEmptyInterface_itab(R12), R13
+	TESTQ R13, R13
+	JE valueStackNil
+	MOVQ nonEmptyInterface_word(R12), R12
+	MOVL const_structOfIfaceMethodMethodIdx(DX), DX
+	MOVQ const_structOfIfaceMethodFunOffset(R13)(DX*8), R13
+	MOVQ R10, R11
+	MOVQ R9, R10
+	MOVQ R8, R9
+	MOVQ SI, R8
+	MOVQ DI, SI
+	MOVQ CX, DI
+	MOVQ BX, CX
+	MOVQ AX, BX
+	MOVQ R12, AX
 	JMP R13
-valueNilInterface:
+valueStackNil:
 	JMP ·structOfIfaceMethodNilInterface(SB)
 
 // Match makeFuncStub's runtime-recognized dynamic argument map and locals.

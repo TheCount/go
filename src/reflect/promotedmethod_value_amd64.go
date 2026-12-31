@@ -39,7 +39,9 @@ type structOfIfaceValueCtx struct {
 
 type structOfIfaceValueKey struct {
 	method uint32
-	plan   string // empty for the signature-independent tail dispatcher
+	tail   uint8
+	offset uint32
+	plan   string // empty for the signature-independent tail dispatchers
 }
 
 var structOfIfaceValues struct {
@@ -89,7 +91,8 @@ func (c *structOfMetCand) valueInterfaceMethodPC(receiver Type) (uintptr, bool) 
 		if recv[0].stkOff+fieldOffset+16 > 1<<32-1 {
 			return 0, false
 		}
-		itab = structOfIfaceLoc{uint32(recv[0].stkOff + fieldOffset), 8, uint8(abiStepStack)}
+		itab = structOfIfaceLoc{uint32(recv[0].stkOff + fieldOffset), 8,
+			uint8(abiStepStack)}
 		data = itab
 		data.offset += 8
 	} else {
@@ -105,60 +108,61 @@ func (c *structOfMetCand) valueInterfaceMethodPC(receiver Type) (uintptr, bool) 
 	if itab.size != 8 || data.size != 8 {
 		return 0, false
 	}
-	tail := len(recv) == 2 && itab.kind == uint8(abiStepIntReg) && itab.offset == 0 &&
-		data.kind == uint8(abiStepPointer) && data.offset == 1 &&
-		src.retOffset == dst.retOffset && src.spill >= dst.spill
+	tailPC, tailID, tail := structOfIfaceTailEntry(
+		src, dst, itab, data, frameSize)
 	var moves []structOfIfaceMove
-	for i := 1; i < len(in); i++ {
+	for i := 1; !tail && i < len(in); i++ {
 		a, b := src.call.stepsForValue(i), dst.call.stepsForValue(i)
 		if len(a) == 0 {
 			continue
 		}
 		if a[0].kind == abiStepStack && b[0].kind == abiStepStack {
 			moves = append(moves, structOfIfaceMove{
-				structOfIfaceLocation(a[0]), structOfIfaceLocation(b[0]), in[i].common(),
+				structOfIfaceLocation(a[0]), structOfIfaceLocation(b[0]),
+				in[i].common(),
 			})
-			tail = tail && a[0] == b[0]
 			continue
 		}
 		if a[0].kind == abiStepStack || b[0].kind == abiStepStack {
-			tail = false
 			if a[0].kind == abiStepStack {
 				for _, step := range b {
-					from := structOfIfaceLoc{uint32(a[0].stkOff + step.offset), uint32(step.size), uint8(abiStepStack)}
-					moves = append(moves, structOfIfaceMove{from, structOfIfaceLocation(step), nil})
+					from := structOfIfaceLoc{uint32(a[0].stkOff + step.offset),
+						uint32(step.size), uint8(abiStepStack)}
+					moves = append(moves,
+						structOfIfaceMove{from, structOfIfaceLocation(step), nil})
 				}
 			} else {
 				for _, step := range a {
-					to := structOfIfaceLoc{uint32(b[0].stkOff + step.offset), uint32(step.size), uint8(abiStepStack)}
-					moves = append(moves, structOfIfaceMove{structOfIfaceLocation(step), to, nil})
+					to := structOfIfaceLoc{uint32(b[0].stkOff + step.offset),
+						uint32(step.size), uint8(abiStepStack)}
+					moves = append(moves, structOfIfaceMove{structOfIfaceLocation(step),
+						to, nil})
 				}
 			}
 			continue
 		}
 		for j, step := range a {
 			to := b[j]
-			if step.kind == abiStepFloatReg {
-				tail = tail && step == to
-			} else {
-				tail = tail && step.kind == to.kind && step.ireg == to.ireg+1 &&
-					step.size == to.size && step.offset == to.offset
-			}
 			if step != to || step.kind == abiStepPointer {
-				moves = append(moves, structOfIfaceMove{structOfIfaceLocation(step), structOfIfaceLocation(to), nil})
+				moves = append(moves, structOfIfaceMove{structOfIfaceLocation(step),
+					structOfIfaceLocation(to), nil})
 			}
 		}
 	}
 	key := structOfIfaceValueKey{method: uint32(c.MethodIdx)}
 	var context unsafe.Pointer
 	if tail {
+		key.tail = tailID
+		if abiStepKind(itab.kind) == abiStepStack {
+			key.offset = itab.offset
+		}
 		context = unsafe.Pointer(&structOfIfaceCtx{
-			fn:                     abi.FuncPCABI0(structOfIfaceValueTail),
-			structOfIfaceMethodKey: structOfIfaceMethodKey{methodIdx: key.method},
+			fn:                     tailPC,
+			structOfIfaceMethodKey: {fieldOffset: key.offset, methodIdx: key.method},
 		})
 	} else {
 		ctxt := &structOfIfaceValueCtx{
-			makeFuncCtxt: makeFuncCtxt{
+			makeFuncCtxt: {
 				fn: abi.FuncPCABI0(structOfIfaceValueCall), stack: src.stackPtrs,
 				argLen: src.stackCallArgsSize, regPtrs: src.inRegPtrs,
 			},
@@ -218,7 +222,9 @@ func (c *structOfIfaceValueCtx) planKey() string {
 	return string(key)
 }
 
-func (l structOfIfaceLoc) address(frame unsafe.Pointer, regs *abi.RegArgs) unsafe.Pointer {
+func (l structOfIfaceLoc) address(
+	frame unsafe.Pointer, regs *abi.RegArgs,
+) unsafe.Pointer {
 	switch abiStepKind(l.kind) {
 	case abiStepStack:
 		return add(frame, uintptr(l.offset), "precomputed argument location")
@@ -234,13 +240,17 @@ func (l structOfIfaceLoc) address(frame unsafe.Pointer, regs *abi.RegArgs) unsaf
 }
 
 // This helper and its ABI wrapper are marked WRAPPER by the compiler.
-func callStructOfIfaceValue(ctxt *structOfIfaceValueCtx, frame unsafe.Pointer, retValid *bool, regs *abi.RegArgs) {
+func callStructOfIfaceValue(
+	ctxt *structOfIfaceValueCtx, frame unsafe.Pointer, retValid *bool,
+	regs *abi.RegArgs,
+) {
 	itab := *(**abi.ITab)(ctxt.itab.address(frame, regs))
 	if itab == nil {
 		panic("reflect: call of method on nil interface value")
 	}
 	data := *(*unsafe.Pointer)(ctxt.data.address(frame, regs))
-	fn := unsafe.Pointer(&unsafe.Slice(&itab.Fun[0], int(ctxt.method)+1)[ctxt.method])
+	fn := unsafe.Pointer(&unsafe.Slice(
+		&itab.Fun[0], int(ctxt.method)+1)[ctxt.method])
 	outFrame := ctxt.framePool.Get().(unsafe.Pointer)
 	defer func() {
 		typedmemclr(ctxt.frameType, outFrame)
@@ -248,10 +258,12 @@ func callStructOfIfaceValue(ctxt *structOfIfaceValueCtx, frame unsafe.Pointer, r
 	}()
 	outRegs := *regs
 	for _, move := range ctxt.moves {
-		from, to := move.from.address(frame, regs), move.to.address(outFrame, &outRegs)
+		from := move.from.address(frame, regs)
+		to := move.to.address(outFrame, &outRegs)
 		if move.typ != nil {
 			typedmemmove(move.typ, to, from)
-		} else if abiStepKind(move.from.kind) == abiStepPointer || abiStepKind(move.to.kind) == abiStepPointer {
+		} else if abiStepKind(move.from.kind) == abiStepPointer ||
+			abiStepKind(move.to.kind) == abiStepPointer {
 			*(*unsafe.Pointer)(to) = *(*unsafe.Pointer)(from)
 			if abiStepKind(move.to.kind) == abiStepPointer {
 				outRegs.Ints[move.to.offset] = uintptr(outRegs.Ptrs[move.to.offset])
@@ -262,9 +274,11 @@ func callStructOfIfaceValue(ctxt *structOfIfaceValueCtx, frame unsafe.Pointer, r
 	}
 	outRegs.Ints[0], outRegs.Ptrs[0] = uintptr(data), data
 	outRegs.ReturnIsPtr = ctxt.outRegPtrs
-	call(ctxt.frameType, fn, outFrame, uint32(ctxt.frameType.Size()), ctxt.outRetOffset, ctxt.frameSize, &outRegs)
+	call(ctxt.frameType, fn, outFrame, uint32(ctxt.frameType.Size()),
+		ctxt.outRetOffset, ctxt.frameSize, &outRegs)
 	if size := ctxt.frameType.Size() - uintptr(ctxt.outRetOffset); size > 0 {
-		memmove(add(frame, uintptr(ctxt.retOffset), "incoming results"), add(outFrame, uintptr(ctxt.outRetOffset), "outgoing results"), size)
+		memmove(add(frame, uintptr(ctxt.retOffset), "incoming results"),
+			add(outFrame, uintptr(ctxt.outRetOffset), "outgoing results"), size)
 	}
 	*regs = outRegs
 	*retValid = true
@@ -272,5 +286,4 @@ func callStructOfIfaceValue(ctxt *structOfIfaceValueCtx, frame unsafe.Pointer, r
 	runtime.KeepAlive(regs)
 }
 
-func structOfIfaceValueTail()
 func structOfIfaceValueCall()
