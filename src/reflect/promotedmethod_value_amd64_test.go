@@ -74,6 +74,8 @@ func TestStructOfInterfaceValueDispatch(t *testing.T) {
 			if rt == reflect.TypeFor[structOfValueTailReceiver]() ||
 				rt == reflect.TypeFor[structOfValueStackReceiver]() {
 				kind = "tail"
+			} else if rt == reflect.TypeFor[structOfValueRegReceiver]() {
+				kind = "program"
 			}
 			gotStr := reflect.StructOfValueDispatchKind(a.Func.Pointer())
 			if gotStr != kind {

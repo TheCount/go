@@ -155,8 +155,8 @@ func TestStructOfInterfaceTailFamily(t *testing.T) {
 					}
 				} else {
 					m, _ := types[0].MethodByName("R1")
-					if reflect.StructOfValueDispatchKind(m.Func.Pointer()) != "bridge" {
-						t.Fatal("stack-to-register transition incorrectly selected a tail")
+					if reflect.StructOfValueDispatchKind(m.Func.Pointer()) != "program" {
+						t.Fatal("stack-to-register transition did not select a program")
 					}
 				}
 				v.Field(k).SetZero()
@@ -196,8 +196,8 @@ func TestStructOfInterfaceTailNonuniform(t *testing.T) {
 	v := reflect.New(typ).Elem()
 	v.Field(1).Set(reflect.ValueOf(structOfTailNonuniformImpl{}))
 	m, _ := typ.MethodByName("Nonuniform")
-	if reflect.StructOfValueDispatchKind(m.Func.Pointer()) != "bridge" {
-		t.Fatal("nonuniform argument shift selected a tail")
+	if reflect.StructOfValueDispatchKind(m.Func.Pointer()) != "program" {
+		t.Fatal("nonuniform argument shift did not select a program")
 	}
 	args := []reflect.Value{v,
 		reflect.ValueOf(structOfTailSeven{1, 2, 3, 4, 5, 6, 7}),
