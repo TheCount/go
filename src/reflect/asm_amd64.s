@@ -248,6 +248,150 @@ TEXT ·structOfIfaceValueStackTail(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
 valueStackNil:
 	JMP ·structOfIfaceMethodNilInterface(SB)
 
+// Program dispatch preserves X0..X2 and snapshots integer inputs in X3..X11.
+// X12 and X13 hold the data and target. Neither frame has a safepoint.
+TEXT ·structOfIfaceProgramCall(SB),(NOSPLIT|WRAPPER|NOFRAME),$0-0
+	NO_LOCAL_POINTERS
+	MOVQ AX, X3
+	MOVQ BX, X4
+	MOVQ CX, X5
+	MOVQ DI, X6
+	MOVQ SI, X7
+	MOVQ R8, X8
+	MOVQ R9, X9
+	MOVQ R10, X10
+	MOVQ R11, X11
+	MOVQ structOfIfaceProgramCtx_program(DX), DX
+	MOVL (DX), R13
+	MOVQ R13, X14
+	ADDQ $4, DX
+	CALL ·structOfIfaceProgramLoad(SB)
+	TESTQ R12, R12
+	JE programNilInterface
+	MOVQ R12, X13
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, X12
+	MOVQ X13, R13
+	MOVQ X14, R12
+	MOVQ const_structOfIfaceMethodFunOffset(R13)(R12*8), R13
+	MOVQ R13, X13
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, BX
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, CX
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, DI
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, SI
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, R8
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, R9
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, R10
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, R11
+	MOVBLZX (DX), R13
+	CMPQ R13, $255
+	JE programFloat0Unchanged
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, X0
+	JMP programFloat1
+programFloat0Unchanged:
+	INCQ DX
+programFloat1:
+	MOVBLZX (DX), R13
+	CMPQ R13, $255
+	JE programFloat1Unchanged
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, X1
+	JMP programFloat2
+programFloat1Unchanged:
+	INCQ DX
+programFloat2:
+	MOVBLZX (DX), R13
+	CMPQ R13, $255
+	JE programFloat2Unchanged
+	CALL ·structOfIfaceProgramLoad(SB)
+	MOVQ R12, X2
+programFloat2Unchanged:
+	MOVQ X12, AX
+	MOVQ X13, R13
+	JMP R13
+programNilInterface:
+	JMP ·structOfIfaceMethodNilInterface(SB)
+
+// DX points into an immutable validated program. Return the next operand in
+// R12, clobbering only R13 and DX. The extra CALL word accounts for 16(SP).
+TEXT ·structOfIfaceProgramLoad(SB),(NOSPLIT|NOFRAME),$0-0
+	NO_LOCAL_POINTERS
+	MOVBLZX (DX), R13
+	INCQ DX
+	CMPQ R13, $0
+	JE programReg0
+	CMPQ R13, $1
+	JE programReg1
+	CMPQ R13, $2
+	JE programReg2
+	CMPQ R13, $3
+	JE programReg3
+	CMPQ R13, $4
+	JE programReg4
+	CMPQ R13, $5
+	JE programReg5
+	CMPQ R13, $6
+	JE programReg6
+	CMPQ R13, $7
+	JE programReg7
+	CMPQ R13, $8
+	JE programReg8
+	MOVBLZX (DX), R12
+	INCQ DX
+	CMPQ R13, $9
+	JE programStack1
+	CMPQ R13, $10
+	JE programStack2
+	CMPQ R13, $11
+	JE programStack4
+	MOVQ 16(SP)(R12*1), R12
+	RET
+programStack1:
+	MOVBLZX 16(SP)(R12*1), R12
+	RET
+programStack2:
+	MOVWLZX 16(SP)(R12*1), R12
+	RET
+programStack4:
+	MOVL 16(SP)(R12*1), R12
+	RET
+programReg0:
+	MOVQ X3, R12
+	RET
+programReg1:
+	MOVQ X4, R12
+	RET
+programReg2:
+	MOVQ X5, R12
+	RET
+programReg3:
+	MOVQ X6, R12
+	RET
+programReg4:
+	MOVQ X7, R12
+	RET
+programReg5:
+	MOVQ X8, R12
+	RET
+programReg6:
+	MOVQ X9, R12
+	RET
+programReg7:
+	MOVQ X10, R12
+	RET
+programReg8:
+	MOVQ X11, R12
+	RET
+
 // Match makeFuncStub's runtime-recognized dynamic argument map and locals.
 TEXT ·structOfIfaceValueCall(SB),(NOSPLIT|WRAPPER),$312
 	NO_LOCAL_POINTERS

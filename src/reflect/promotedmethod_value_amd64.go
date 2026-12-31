@@ -110,6 +110,11 @@ func (c *structOfMetCand) valueInterfaceMethodPC(receiver Type) (uintptr, bool) 
 	}
 	tailPC, tailID, tail := structOfIfaceTailEntry(
 		src, dst, itab, data, frameSize)
+	if !tail {
+		if program, ok := structOfIfaceProgram(src, dst, itab, data, frameSize, uint32(c.MethodIdx)); ok {
+			return structOfIfaceProgramPC(program), true
+		}
+	}
 	var moves []structOfIfaceMove
 	for i := 1; !tail && i < len(in); i++ {
 		a, b := src.call.stepsForValue(i), dst.call.stepsForValue(i)
